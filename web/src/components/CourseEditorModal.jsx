@@ -20,6 +20,7 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
     dayOfWeek: initialCourse?.dayOfWeek ?? 2,
     startPeriod: initialCourse?.startPeriod ?? 1,
     numPeriods: initialCourse?.numPeriods ?? 3,
+    campus: initialCourse?.campus || '',
     room: initialCourse?.room || '',
     lecturer: initialCourse?.lecturer || '',
     weeksRaw: initialCourse?.weeksRaw || '',
@@ -30,7 +31,10 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
   }));
 
   const livePreview = useMemo(() => {
-    const timeRange = resolvePeriodTimeRange(form.startPeriod, form.numPeriods, settings.periods);
+    const timeRange = resolvePeriodTimeRange(form.startPeriod, form.numPeriods, settings.periods, {
+      presetId: settings.presetId,
+      campus: form.campus,
+    });
     const simulatedCourses = allCourses
       .filter((c) => c.id !== form.id)
       .concat([{ ...form, id: form.id || '__draft__' }]);
@@ -48,12 +52,14 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    const parsedStart = Math.round((parseFloat(form.startPeriod) || 1) * 2) / 2;
+    const parsedNum = Math.round((parseFloat(form.numPeriods) || 1) * 2) / 2;
     onSave({
       ...form,
       credits: Math.max(0.5, Number(form.credits) || 1),
       dayOfWeek: Number(form.dayOfWeek) || 2,
-      startPeriod: Math.max(1, parseInt(form.startPeriod, 10) || 1),
-      numPeriods: Math.max(1, parseInt(form.numPeriods, 10) || 1),
+      startPeriod: Math.max(1, parsedStart),
+      numPeriods: Math.max(0.5, parsedNum),
     });
   };
 
@@ -95,7 +101,7 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                   className="input mono"
                   value={form.code}
                   onChange={(e) => update('code', e.target.value)}
-                  placeholder="VD: IT003"
+                  placeholder="VD: CSC10003"
                 />
               </div>
               <div className="field">
@@ -105,7 +111,7 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                   className="input"
                   value={form.group}
                   onChange={(e) => update('group', e.target.value)}
-                  placeholder="VD: L01"
+                  placeholder="VD: 25CTT2"
                 />
               </div>
               <div className="field full">
@@ -116,7 +122,7 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                   required
                   value={form.name}
                   onChange={(e) => update('name', e.target.value)}
-                  placeholder="VD: Cấu trúc dữ liệu và Giải thuật"
+                  placeholder="VD: Phương pháp lập trình hướng đối tượng"
                 />
               </div>
               <div className="field">
@@ -163,10 +169,11 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="c-start-p">Tiết bắt đầu</label>
+                <label htmlFor="c-start-p">Tiết BĐ (hỗ trợ .5)</label>
                 <input
                   id="c-start-p"
                   type="number"
+                  step="0.5"
                   min="1"
                   max="18"
                   className="input mono"
@@ -175,12 +182,13 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                 />
               </div>
               <div className="field">
-                <label htmlFor="c-num-p">Số tiết</label>
+                <label htmlFor="c-num-p">Số tiết (VD: 2.5, 4)</label>
                 <input
                   id="c-num-p"
                   type="number"
-                  min="1"
-                  max="10"
+                  step="0.5"
+                  min="0.5"
+                  max="12"
                   className="input mono"
                   value={form.numPeriods}
                   onChange={(e) => update('numPeriods', e.target.value)}
@@ -196,7 +204,30 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                   className="input"
                   value={form.room}
                   onChange={(e) => update('room', e.target.value)}
-                  placeholder="VD: B4-302"
+                  placeholder="VD: E106 (CS2)"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="c-campus">Khung giờ cơ sở (HCMUS)</label>
+                <select
+                  id="c-campus"
+                  className="select"
+                  value={form.campus}
+                  onChange={(e) => update('campus', e.target.value)}
+                >
+                  <option value="">Theo khung giờ chung đang chọn</option>
+                  <option value="cs2">HCMUS — CS2 Linh Trung (P.cs2)</option>
+                  <option value="cs1">HCMUS — CS1 Nguyễn Văn Cừ (P.cs1)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="c-start-date">Tuần bắt đầu riêng (tùy chọn)</label>
+                <input
+                  id="c-start-date"
+                  type="date"
+                  className="input mono"
+                  value={form.startDateOverride}
+                  onChange={(e) => update('startDateOverride', e.target.value)}
                 />
               </div>
               <div className="field">
@@ -216,7 +247,7 @@ export function CourseEditorModal({ initialCourse, allCourses, settings, onSave,
                   className="input mono"
                   value={form.weeksRaw}
                   onChange={(e) => update('weeksRaw', e.target.value)}
-                  placeholder="VD: 123456789012345 hoặc 1-5, 8-15 hoặc 11/01/2027 - 25/04/2027"
+                  placeholder="VD: 1-10 hoặc 123456789012345 hoặc để trống"
                 />
               </div>
               <div className="field full">

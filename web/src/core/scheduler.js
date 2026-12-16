@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  TIMETABLE_PRESETS,
   getDayInfo,
   minutesToTime,
   timeToMinutes,
@@ -41,16 +42,61 @@ export function getDateForWeekAndDay(semesterStartDate, weekNumber, dayOfWeek) {
   return formatDateYMD(target);
 }
 
-/**
- * Convert Vietnamese day-of-week & period range (startPeriod + numPeriods)
- * into real clock startTime & endTime using the configured period table.
- */
-export function resolvePeriodTimeRange(startPeriod, numPeriods, periodTable = DEFAULT_SETTINGS.periods) {
-  const safeStart = Math.max(1, parseInt(startPeriod, 10) || 1);
-  const safeCount = Math.max(1, parseInt(numPeriods, 10) || 1);
-  const endPeriod = safeStart + safeCount - 1;
+function roundHalf(val, fallback = 1) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.round(num * 2) / 2;
+}
 
-  const sorted = [...periodTable].sort((a, b) => a.period - b.period);
+function formatPeriodNum(n) {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, '');
+}
+
+/**
+ * Convert Vietnamese day-of-week & period range (startPeriod + numPeriods, including
+ * fractional half-periods like HCMUS 1–2.5, 3.5–5, 6–7.5, 8.5–10) into real clock
+ * startTime & endTime using the configured period table (or campus-specific HCMUS preset).
+ */
+export function resolvePeriodTimeRange(
+  startPeriod,
+  numPeriods,
+  periodTable = DEFAULT_SETTINGS.periods,
+  options = {}
+) {
+  const safeStart = Math.max(1, roundHalf(startPeriod, 1));
+  const safeCount = Math.max(0.5, roundHalf(numPeriods, 1));
+  const endPeriod = Math.round((safeStart + safeCount - 1) * 2) / 2;
+
+  // Auto-select HCMUS CS1 vs CS2 period table when a course explicitly carries campus ('cs1' | 'cs2')
+  // unless the user manually customized individual period rows (presetId === 'custom').
+  let activeTable = periodTable;
+  let activePreset = options.presetId ? TIMETABLE_PRESETS[options.presetId] : null;
+  if (options.presetId !== 'custom' && (options.campus === 'cs1' || options.campus === 'cs2')) {
+    const campusPreset = options.campus === 'cs1' ? TIMETABLE_PRESETS.hcmus_cs1 : TIMETABLE_PRESETS.hcmus_cs2;
+    if (campusPreset) {
+      activePreset = campusPreset;
+      activeTable = campusPreset.periods;
+    }
+  }
+
+  const slotKey = `${formatPeriodNum(safeStart)}-${formatPeriodNum(endPeriod)}`;
+  const explicitHalfSlot = activePreset?.halfPeriodSlots?.[slotKey];
+  if (explicitHalfSlot) {
+    const sMin = timeToMinutes(explicitHalfSlot.start);
+    const eMin = timeToMinutes(explicitHalfSlot.end);
+    return {
+      startPeriod: safeStart,
+      endPeriod,
+      numPeriods: safeCount,
+      startTime: explicitHalfSlot.start,
+      endTime: explicitHalfSlot.end,
+      durationMinutes: Math.max(15, eMin - sMin),
+      periodLabel: `Tiết ${formatPeriodNum(safeStart)}–${formatPeriodNum(endPeriod)}`,
+      campusApplied: activePreset?.campus || '',
+    };
+  }
+
+  const sorted = [...activeTable].sort((a, b) => a.period - b.period);
   const byNum = new Map(sorted.map((p) => [Number(p.period), p]));
 
   const fallbackDuration =
@@ -58,36 +104,70 @@ export function resolvePeriodTimeRange(startPeriod, numPeriods, periodTable = DE
       ? Math.max(30, timeToMinutes(sorted[0].end) - timeToMinutes(sorted[0].start))
       : 45;
 
-  const startEntry = byNum.get(safeStart);
-  const endEntry = byNum.get(endPeriod);
-
   let startMinutes;
-  if (startEntry) {
-    startMinutes = timeToMinutes(startEntry.start);
-  } else if (sorted.length > 0) {
-    const last = sorted[sorted.length - 1];
-    startMinutes = timeToMinutes(last.end) + (safeStart - last.period - 1) * (fallbackDuration + 5) + 5;
-  } else {
-    startMinutes = 7 * 60 + (safeStart - 1) * (fallbackDuration + 5);
-  }
-
   let endMinutes;
-  if (endEntry) {
-    endMinutes = timeToMinutes(endEntry.end);
-  } else if (startEntry) {
-    const knownLast = sorted[sorted.length - 1];
-    if (knownLast && endPeriod > knownLast.period) {
-      const extraPeriods = endPeriod - knownLast.period;
-      endMinutes = timeToMinutes(knownLast.end) + extraPeriods * (fallbackDuration + 5);
+
+  const startIsInt = Number.isInteger(safeStart);
+  const endIsInt = Number.isInteger(endPeriod);
+
+  if (startIsInt && endIsInt) {
+    const startEntry = byNum.get(safeStart);
+    const endEntry = byNum.get(endPeriod);
+
+    if (startEntry) {
+      startMinutes = timeToMinutes(startEntry.start);
+    } else if (sorted.length > 0) {
+      const last = sorted[sorted.length - 1];
+      startMinutes = timeToMinutes(last.end) + (safeStart - last.period - 1) * (fallbackDuration + 5) + 5;
     } else {
-      endMinutes = startMinutes + safeCount * fallbackDuration + (safeCount - 1) * 5;
+      startMinutes = 7 * 60 + (safeStart - 1) * (fallbackDuration + 5);
+    }
+
+    if (endEntry) {
+      endMinutes = timeToMinutes(endEntry.end);
+    } else if (startEntry) {
+      const knownLast = sorted[sorted.length - 1];
+      if (knownLast && endPeriod > knownLast.period) {
+        const extraPeriods = endPeriod - knownLast.period;
+        endMinutes = timeToMinutes(knownLast.end) + extraPeriods * (fallbackDuration + 5);
+      } else {
+        endMinutes = startMinutes + safeCount * fallbackDuration + Math.max(0, Math.ceil(safeCount) - 1) * 5;
+      }
+    } else {
+      endMinutes = startMinutes + safeCount * fallbackDuration + Math.max(0, Math.ceil(safeCount) - 1) * 5;
+    }
+  } else if (startIsInt && !endIsInt) {
+    // E.g. Tiết 1 -> 2.5 (2.5 periods starting right at start of Tiết 1)
+    const startEntry = byNum.get(safeStart);
+    startMinutes = startEntry
+      ? timeToMinutes(startEntry.start)
+      : 7 * 60 + (safeStart - 1) * (fallbackDuration + 5);
+    endMinutes = Math.round(startMinutes + safeCount * fallbackDuration);
+  } else if (!startIsInt && endIsInt) {
+    // E.g. Tiết 3.5 -> 5 or 8.5 -> 10 (2.5 periods ending right at end of Tiết 5 / Tiết 10)
+    const endEntry = byNum.get(endPeriod);
+    if (endEntry) {
+      endMinutes = timeToMinutes(endEntry.end);
+      startMinutes = Math.round(endMinutes - safeCount * fallbackDuration);
+    } else {
+      const floorEntry = byNum.get(Math.floor(safeStart));
+      startMinutes = floorEntry
+        ? Math.round(timeToMinutes(floorEntry.start) + 0.5 * fallbackDuration)
+        : Math.round(7 * 60 + (safeStart - 1) * fallbackDuration);
+      endMinutes = Math.round(startMinutes + safeCount * fallbackDuration);
     }
   } else {
-    endMinutes = startMinutes + safeCount * fallbackDuration + (safeCount - 1) * 5;
+    const floorEntry = byNum.get(Math.floor(safeStart));
+    startMinutes = floorEntry
+      ? Math.round(timeToMinutes(floorEntry.start) + (safeStart - Math.floor(safeStart)) * fallbackDuration)
+      : Math.round(7 * 60 + (safeStart - 1) * fallbackDuration);
+    endMinutes = Math.round(startMinutes + safeCount * fallbackDuration);
   }
 
   const periodLabel =
-    safeCount === 1 ? `Tiết ${safeStart}` : `Tiết ${safeStart}–${endPeriod}`;
+    safeCount === 1
+      ? `Tiết ${formatPeriodNum(safeStart)}`
+      : `Tiết ${formatPeriodNum(safeStart)}–${formatPeriodNum(endPeriod)}`;
 
   return {
     startPeriod: safeStart,
@@ -97,6 +177,7 @@ export function resolvePeriodTimeRange(startPeriod, numPeriods, periodTable = DE
     endTime: minutesToTime(endMinutes),
     durationMinutes: Math.max(15, endMinutes - startMinutes),
     periodLabel,
+    campusApplied: activePreset?.campus || '',
   };
 }
 
@@ -127,13 +208,14 @@ export function calculateWeeksFromCredits(course, allCourses = [], settings = DE
         )
       : [course];
 
-  const weeklyPeriods = Math.max(
-    1,
-    sameCourseSessions.reduce((sum, s) => sum + (parseInt(s.numPeriods, 10) || 1), 0)
+  const rawWeeklyPeriods = sameCourseSessions.reduce(
+    (sum, s) => sum + (roundHalf(s.numPeriods, 1) || 1),
+    0
   );
+  const weeklyPeriods = Math.max(0.5, Math.round(rawWeeklyPeriods * 2) / 2);
 
   const calculatedWeeks = Math.max(1, Math.min(30, Math.ceil(totalPeriods / weeklyPeriods)));
-  const sessionPeriods = Math.max(1, parseInt(course.numPeriods, 10) || 1);
+  const sessionPeriods = Math.max(0.5, roundHalf(course.numPeriods, 1));
 
   return {
     credits,
@@ -143,7 +225,7 @@ export function calculateWeeksFromCredits(course, allCourses = [], settings = DE
     sessionPeriods,
     sessionsPerWeek: sameCourseSessions.length,
     calculatedWeeks,
-    explanation: `${credits} TC × ${periodsPerCredit} tiết = ${totalPeriods} tiết ÷ ${weeklyPeriods} tiết/tuần = ${calculatedWeeks} tuần`,
+    explanation: `${credits} TC × ${periodsPerCredit} tiết = ${totalPeriods} tiết ÷ ${formatPeriodNum(weeklyPeriods)} tiết/tuần = ${calculatedWeeks} tuần`,
   };
 }
 
@@ -212,7 +294,6 @@ export function parseWeeksSpec(weeksRaw, fallbackWeeks = 15, semesterStartDate =
   }
 
   // Case 2: Edusoft/PSC character-position week mask (e.g. "--3456789012345", "12345--89012345", "123456789012345")
-  // Recognize if length >= 5, only contains digits, '-', '_', '.', 'x', 'X', and no commas/spaces
   if (/^[0-9\-_.xX]{5,40}$/.test(raw) && !/^\d{1,2}-\d{1,2}$/.test(raw)) {
     const weeks = [];
     for (let i = 0; i < raw.length; i += 1) {
@@ -259,7 +340,6 @@ export function parseWeeksSpec(weeksRaw, fallbackWeeks = 15, semesterStartDate =
 
 /**
  * Group sorted week indices into contiguous segments for clean RRULE generation.
- * E.g. [1,2,3,4,5,6, 8,9,10] -> [{ startWeek: 1, endWeek: 6, count: 6 }, { startWeek: 8, endWeek: 10, count: 3 }]
  */
 export function groupContiguousWeeks(weeks = []) {
   const sorted = Array.from(new Set(weeks.map(Number).filter((w) => w >= 1))).sort((a, b) => a - b);
@@ -303,7 +383,6 @@ export function resolveExamTimeRange(exam, periodTable = DEFAULT_SETTINGS.period
   }
 
   if (!startTime) {
-    // Infer from examSlot text like "Ca 1", "Ca 2", "Sáng", "Chiều"
     const slotText = String(exam.examSlot || '').toLowerCase();
     if (/ca\s*1|slot\s*1|sáng/.test(slotText)) startTime = '07:30';
     else if (/ca\s*2|slot\s*2/.test(slotText)) startTime = '09:30';
@@ -328,29 +407,38 @@ export function resolveExamTimeRange(exam, periodTable = DEFAULT_SETTINGS.period
 
 /**
  * Enrich all courses and exams with converted clock times, calculated week ranges,
- * date boundaries, conflict alerts, and workload statistics.
+ * concrete calendar dates (honoring per-course Tuần bắt đầu / startDateOverride),
+ * conflict alerts, and workload statistics.
  */
 export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT_SETTINGS) {
   const enrichedCourses = courses.map((course) => {
     const timeRange = resolvePeriodTimeRange(
       course.startPeriod,
       course.numPeriods,
-      settings.periods
+      settings.periods,
+      {
+        presetId: settings.presetId,
+        campus: course.campus || '',
+      }
     );
     const creditCalc = calculateWeeksFromCredits(course, courses, settings);
+    const effectiveSemStart = course.startDateOverride || settings.semesterStartDate;
     const parsedWeeks = parseWeeksSpec(
       course.weeksRaw,
       creditCalc.calculatedWeeks,
-      course.startDateOverride || settings.semesterStartDate
+      effectiveSemStart
     );
     const segments = groupContiguousWeeks(parsedWeeks.weeks);
-    const effectiveSemStart = course.startDateOverride || settings.semesterStartDate;
 
     const concreteSegments = segments.map((seg) => ({
       ...seg,
       startDate: getDateForWeekAndDay(effectiveSemStart, seg.startWeek, course.dayOfWeek),
       endDate: getDateForWeekAndDay(effectiveSemStart, seg.endWeek, course.dayOfWeek),
     }));
+
+    const occurrenceDates = parsedWeeks.weeks
+      .map((w) => getDateForWeekAndDay(effectiveSemStart, w, course.dayOfWeek))
+      .filter(Boolean);
 
     const firstDate = concreteSegments[0]?.startDate || null;
     const lastDate = concreteSegments[concreteSegments.length - 1]?.endDate || null;
@@ -364,6 +452,7 @@ export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT
       weeks: parsedWeeks.weeks,
       weeksSource: parsedWeeks.source,
       segments: concreteSegments,
+      occurrenceDates,
       weeksLabel: formatSegmentsLabel(concreteSegments),
       firstDate,
       lastDate,
@@ -381,7 +470,8 @@ export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT
     };
   });
 
-  // Detect class schedule conflicts (same day, overlapping time, overlapping weeks)
+  // Detect class schedule conflicts using concrete calendar occurrence dates
+  // (so staggered HCMUS courses starting 28/09 vs 07/12 don't trigger false alarms!)
   const conflicts = [];
   const activeCourses = enrichedCourses.filter((c) => c.enabled !== false);
   for (let i = 0; i < activeCourses.length; i += 1) {
@@ -394,14 +484,14 @@ export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT
       const bStart = timeToMinutes(b.timeRange.startTime);
       const bEnd = timeToMinutes(b.timeRange.endTime);
       if (aStart < bEnd && bStart < aEnd) {
-        const bWeekSet = new Set(b.weeks);
-        const overlapWeeks = a.weeks.filter((w) => bWeekSet.has(w));
-        if (overlapWeeks.length > 0) {
+        const bDateSet = new Set(b.occurrenceDates);
+        const overlapDates = a.occurrenceDates.filter((d) => bDateSet.has(d));
+        if (overlapDates.length > 0) {
           conflicts.push({
             type: 'class',
             aId: a.id,
             bId: b.id,
-            message: `Trùng lịch học ${a.dayInfo.label}: "${a.name}" (${a.timeRange.startTime}–${a.timeRange.endTime}) và "${b.name}" (${b.timeRange.startTime}–${b.timeRange.endTime}) ở ${overlapWeeks.length} tuần.`,
+            message: `Trùng lịch học ${a.dayInfo.label}: "${a.name}" (${a.timeRange.startTime}–${a.timeRange.endTime}) và "${b.name}" (${b.timeRange.startTime}–${b.timeRange.endTime}) ở ${overlapDates.length} buổi (${overlapDates[0]}…).`,
           });
         }
       }
@@ -430,16 +520,21 @@ export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT
     }
   }
 
-  // Deduplicate credits by unique course code (so multi-session courses aren't double-counted!)
-  const uniqueCourseCredits = new Map();
+  // Deduplicate credits by (course code + courseType) so split LT (3 TC) + TH (1 TC)
+  // courses sum properly to 4 TC, while multi-session LT courses aren't double-counted.
+  const uniqueCourseKeys = new Set();
+  const uniqueTypedCredits = new Map();
   for (const c of activeCourses) {
-    const key = (c.code || c.name || c.id).trim().toLowerCase();
-    if (!uniqueCourseCredits.has(key)) {
-      uniqueCourseCredits.set(key, Number(c.credits) || 0);
+    const baseKey = (c.code || c.name || c.id).trim().toLowerCase();
+    uniqueCourseKeys.add(baseKey);
+    const typedKey = `${baseKey}|${String(c.courseType || 'LT').toUpperCase()}`;
+    if (!uniqueTypedCredits.has(typedKey)) {
+      uniqueTypedCredits.set(typedKey, Number(c.credits) || 0);
     }
   }
-  const totalCredits = Array.from(uniqueCourseCredits.values()).reduce((s, n) => s + n, 0);
-  const totalWeeklyPeriods = activeCourses.reduce((s, c) => s + (parseInt(c.numPeriods, 10) || 0), 0);
+  const totalCredits = Array.from(uniqueTypedCredits.values()).reduce((s, n) => s + n, 0);
+  const rawWeeklySum = activeCourses.reduce((s, c) => s + (Number(c.numPeriods) || 0), 0);
+  const totalWeeklyPeriods = Math.round(rawWeeklySum * 10) / 10;
   const totalClassEvents = activeCourses.reduce((s, c) => s + c.segments.length, 0);
   const totalClassOccurrences = activeCourses.reduce((s, c) => s + c.totalSessions, 0);
   const totalExamEvents = activeExams.length;
@@ -449,7 +544,7 @@ export function computeSchedulePlan(courses = [], exams = [], settings = DEFAULT
     exams: enrichedExams,
     conflicts,
     stats: {
-      uniqueCoursesCount: uniqueCourseCredits.size,
+      uniqueCoursesCount: uniqueCourseKeys.size,
       activeSessionsCount: activeCourses.length,
       totalCredits,
       totalWeeklyPeriods,

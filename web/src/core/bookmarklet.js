@@ -23,8 +23,14 @@ export function buildPortalBookmarklet(targetAppUrl) {
     var docs = [];
     collectDocs(window, docs);
     var tables = [];
-    var kw = /(ma mh|ma hp|ten mon|hoc phan|tin chi|tiet bd|tiet bat dau|so tiet|ngay thi|gio thi|phong thi|ca thi|thu|tuan|slot)/;
+    var headings = [];
+    var kw = /(ma mh|ma hp|ten mon|hoc phan|tin chi|lich hoc|tuan bat dau|tiet bd|tiet bat dau|so tiet|ngay thi|gio thi|phong thi|ca thi|thu|tuan|slot)/;
     docs.forEach(function(doc){
+      var hs = doc.querySelectorAll('h1,h2,h3,.title');
+      for(var h=0;h<Math.min(hs.length,6);h++){
+        var ht = (hs[h].innerText||hs[h].textContent||'').replace(/\\s+/g,' ').trim();
+        if(ht) headings.push(ht);
+      }
       var els = doc.querySelectorAll('table');
       for(var i=0;i<els.length;i++){
         var rows = [];
@@ -44,15 +50,17 @@ export function buildPortalBookmarklet(targetAppUrl) {
       }
     });
     if(!tables.length){
-      alert('UniCal Sync: Không tìm thấy bảng Lịch học / Lịch thi trên trang này. Hãy mở đúng mục Thời khóa biểu hoặc Lịch thi rồi bấm lại!');
+      alert('UniCal Sync: Không tìm thấy bảng Lịch học / Kết quả ĐKHP / Lịch thi trên trang này. Hãy mở đúng mục Kết quả ĐKHP, Thời khóa biểu hoặc Lịch thi rồi bấm lại!');
       return;
     }
     var host = location.hostname || '';
-    var portalType = /fap\\.fpt/i.test(host)?'FPT FAP':/edusoft|qldt|daotao/i.test(host+location.href)?'Edusoft / QLDT':/uis\\./i.test(host)?'PSC UIS':/mybk|hcmut|hust|uit/i.test(host)?'Portal ĐHQG / Bách Khoa':'Portal Đại học';
+    var portalType = /hcmus/i.test(host+location.href)?'HCMUS Portal':/fap\\.fpt/i.test(host)?'FPT FAP':/edusoft|qldt|daotao/i.test(host+location.href)?'Edusoft / QLDT':/uis\\./i.test(host)?'PSC UIS':/mybk|hcmut|hust|uit/i.test(host)?'Portal ĐHQG / Bách Khoa':'Portal Đại học';
     var payload = {
       source: 'bookmarklet',
       portalType: portalType,
       url: location.href,
+      title: document.title || '',
+      headingText: headings.join(' | ').slice(0, 300),
       extractedAt: new Date().toISOString(),
       rawTables: tables
     };

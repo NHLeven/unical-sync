@@ -152,12 +152,13 @@
 
   function detectPortalType(url, title) {
     const hay = `${url} ${title}`.toLowerCase();
+    if (/hcmus/.test(hay)) return 'HCMUS Portal';
     if (/fap\.fpt/.test(hay)) return 'FPT FAP';
     if (/edusoft|aqtech|daotao|qldt/.test(hay)) return 'Edusoft / QLDT';
     if (/uis\.|psc/.test(hay)) return 'PSC UIS';
     if (/mybk|hcmut/.test(hay)) return 'HCMUT MyBK';
     if (/hust|ctt/.test(hay)) return 'HUST CTT';
-    if (/uit\.edu|student\.uit|hcmus|uel/.test(hay)) return 'ĐHQG TP.HCM';
+    if (/uit\.edu|student\.uit|uel/.test(hay)) return 'ĐHQG TP.HCM';
     if (/tdtu/.test(hay)) return 'TDTU Portal';
     return 'Portal Đại học';
   }
@@ -165,14 +166,22 @@
   const docs = collectAccessibleDocs(window, []);
   const rawTables = [];
   const gridCourses = [];
+  const headings = [];
 
   const scheduleHeaderRegex =
-    /(ma mh|ma hp|ma mon|ten mon|hoc phan|tin chi|\bstc\b|tiet bd|tiet bat dau|so tiet|ngay thi|gio thi|phong thi|ca thi|hinh thuc thi|so bao danh|tuan hoc|thu)/;
+    /(ma mh|ma hp|ma mon|ten mon|hoc phan|tin chi|\bstc\b|lich hoc|tuan bat dau|tiet bd|tiet bat dau|so tiet|ngay thi|gio thi|phong thi|ca thi|hinh thuc thi|so bao danh|tuan hoc|thu)/;
 
   let detectedExamTables = 0;
   let detectedScheduleTables = 0;
 
   docs.forEach((doc) => {
+    Array.from(doc.querySelectorAll('h1, h2, h3'))
+      .slice(0, 6)
+      .forEach((hEl) => {
+        const txt = (hEl.innerText || hEl.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) headings.push(txt);
+      });
+
     const tables = Array.from(doc.querySelectorAll('table'));
     for (const table of tables) {
       // Skip tiny layout tables
@@ -211,6 +220,7 @@
     portalType: detectPortalType(window.location.href, document.title),
     url: window.location.href,
     title: document.title,
+    headingText: headings.join(' | ').slice(0, 300),
     extractedAt: new Date().toISOString(),
     rawTables,
     courses: gridCourses,

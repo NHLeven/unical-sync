@@ -161,3 +161,120 @@ test('Bookmarklet generator & URL hash payload round-trip cleanly with Vietnames
   const bm = buildPortalBookmarklet('http://localhost:5173/');
   assert.ok(bm.startsWith('javascript:'));
 });
+
+test('HCMUS two-table page ("Kết Quả Đăng Ký Học Phần") parses fractional lab periods, campuses, Tuần bắt đầu, and deduplicates cleanly', () => {
+  // Simulates pressing Ctrl+A -> Ctrl+C on the exact HCMUS portal page with BOTH tables:
+  // 1) "Danh sách môn học đã được duyệt" (includes unscheduled BAA00030, lacks Tuần bắt đầu & TH rows)
+  // 2) "Danh sách môn học đã đăng ký" (full LT + TH rows with fractional periods and Tuần bắt đầu)
+  const fullHcmusPageTsv = [
+    'Kết Quả Đăng Ký Học Phần 26-27/HK1',
+    'Danh sách môn học đã được duyệt',
+    'Mã MH\tTên Môn Học\tLớp/Nhóm\tLoại\tLịch Học',
+    'BAA00030\t\t1\t\t',
+    'BAA00102\tKinh tế chính trị Mác - Lênin\t25TTH1\t\tT2(1-5)-P.cs2:E106',
+    'BAA00103\tChủ nghĩa xã hội khoa học\t25CVL1\t\tT2(6-9)-P.cs2:E105',
+    'MTH00044\tXác suất thống kê\t25CTT2/25CTT2A\t\tT3(1-4)-P.cs2:G201',
+    'CSC10008\tMạng máy tính\t25CTT2\t\tT4(6-9)-P.cs2:D107',
+    'MTH00050\tToán học tổ hợp\t25CTT2/25CTT2A\t\tT5(1-4)-P.cs2:F306',
+    'PHY00002\tVật lý đại cương 2 (Điện từ - Quang)\t25CTT2\t\tT6(1-4)-P.cs2:E107',
+    'BAA00104\tLịch sử Đảng Cộng sản Việt Nam\t25ICD1\t\tT7(1-4)-P.cs2:E105',
+    'CSC10003\tPhương pháp lập trình hướng đối tượng\t25CTT2/25CTT2A\t\tT7(6-9)-P.cs2:E201',
+    'Danh sách môn học đã đăng ký',
+    'Mã MH\tTên Môn Học\tLớp/Nhóm\tLoại ĐK\tLoại\tLịch Học\tTuần bắt đầu',
+    'BAA00102\tKinh tế chính trị Mác - Lênin\t25TTH1\t\tLT\tT2(1-5)-P.cs2:E106\t07/12/2026',
+    'BAA00103\tChủ nghĩa xã hội khoa học\t25CVL1\t\tLT\tT2(6-9)-P.cs2:E105\t28/09/2026',
+    'BAA00104\tLịch sử Đảng Cộng sản Việt Nam\t25ICD1\t\tLT\tT7(1-4)-P.cs2:E105\t28/09/2026',
+    'CSC10003\tPhương pháp lập trình hướng đối tượng\t25CTT2\t\tLT\tT7(6-9)-P.cs2:E201\t28/09/2026',
+    'CSC10003\tPhương pháp lập trình hướng đối tượng\t25CTT2A\t\tTH\tT4(1-2.5)-P.cs2:PM_D202\t12/10/2026',
+    'CSC10008\tMạng máy tính\t25CTT2\t\tLT\tT4(6-9)-P.cs2:D107\t28/09/2026',
+    'MTH00044\tXác suất thống kê\t25CTT2\t\tLT\tT3(1-4)-P.cs2:G201\t28/09/2026',
+    'MTH00044\tXác suất thống kê\t25CTT2A\t\tTH\tT5(8.5-10)-P.cs2:PM_B4-2_5.2\t12/10/2026',
+    'MTH00050\tToán học tổ hợp\t25CTT2\t\tLT\tT5(1-4)-P.cs2:F306\t28/09/2026',
+    'MTH00050\tToán học tổ hợp\t25CTT2A\t\tTH\tT4(3.5-5)-P.cs2:PM_D202\t12/10/2026',
+    'PHY00002\tVật lý đại cương 2 (Điện từ - Quang)\t25CTT2\t\tLT\tT6(1-4)-P.cs2:E107\t28/09/2026',
+  ].join('\n');
+
+  const parsed = parsePortalInput(fullHcmusPageTsv, { portalMode: 'hcmus' });
+  assert.equal(parsed.portalMeta.isHcmus, true);
+  assert.equal(parsed.portalMeta.detectedCampus, 'cs2');
+  assert.equal(parsed.portalMeta.detectedSemesterName, 'HK1 2026–2027');
+  assert.equal(parsed.portalMeta.earliestStartDate, '2026-09-28');
+
+  // BAA00030 skipped, 8 LT + 3 TH = 11 unique sessions (zero duplicates from Table 1!)
+  assert.equal(parsed.courses.length, 11);
+
+  const hcmusSettings = {
+    ...DEFAULT_SETTINGS,
+    semesterName: parsed.portalMeta.detectedSemesterName,
+    semesterStartDate: parsed.portalMeta.earliestStartDate,
+    presetId: 'hcmus_cs2',
+    periods: TIMETABLE_PRESETS.hcmus_cs2.periods,
+  };
+  const plan = computeSchedulePlan(parsed.courses, [], hcmusSettings);
+  assert.equal(plan.conflicts.length, 0);
+
+  // Check BAA00102 (T2(1-5)-P.cs2:E106, starts 07/12/2026, 2 TC -> 6 weeks)
+  const ktct = plan.courses.find((c) => c.code === 'BAA00102');
+  assert.equal(ktct.timeRange.startTime, '07:30');
+  assert.equal(ktct.timeRange.endTime, '11:50');
+  assert.equal(ktct.firstDate, '2026-12-07');
+  assert.equal(ktct.totalSessions, 6);
+
+  // Check Wednesday back-to-back 2.5-period labs in PM_D202 + afternoon LT
+  const oopTh = plan.courses.find((c) => c.code === 'CSC10003' && c.courseType === 'TH');
+  assert.equal(oopTh.startPeriod, 1);
+  assert.equal(oopTh.numPeriods, 2.5);
+  assert.equal(oopTh.timeRange.startTime, '07:30');
+  assert.equal(oopTh.timeRange.endTime, '09:35');
+  assert.equal(oopTh.firstDate, '2026-10-14'); // Wednesday of week 12/10/2026
+
+  const combTh = plan.courses.find((c) => c.code === 'MTH00050' && c.courseType === 'TH');
+  assert.equal(combTh.startPeriod, 3.5);
+  assert.equal(combTh.numPeriods, 2.5);
+  assert.equal(combTh.timeRange.startTime, '09:45');
+  assert.equal(combTh.timeRange.endTime, '11:50');
+
+  // Check Thursday afternoon 8.5-10 lab with complex room name PM_B4-2_5.2
+  const statTh = plan.courses.find((c) => c.code === 'MTH00044' && c.courseType === 'TH');
+  assert.equal(statTh.startPeriod, 8.5);
+  assert.equal(statTh.numPeriods, 2.5);
+  assert.equal(statTh.timeRange.startTime, '14:55');
+  assert.equal(statTh.timeRange.endTime, '17:00');
+  assert.equal(statTh.room, 'PM_B4-2_5.2 (CS2)');
+
+  // Check mixed-campus CS1 course resolves against CS1 Nguyễn Văn Cừ times (Tiết 7-9 = 12:50-15:20)
+  const mixedPlan = computeSchedulePlan(
+    [
+      {
+        id: 'cs1_test',
+        code: 'CSC13002',
+        name: 'Nhập môn CNPM',
+        credits: 3,
+        courseType: 'LT',
+        dayOfWeek: 3,
+        startPeriod: 7,
+        numPeriods: 3,
+        campus: 'cs1',
+        room: 'F102 (CS1)',
+        startDateOverride: '2026-09-28',
+        enabled: true,
+      },
+    ],
+    [],
+    hcmusSettings
+  );
+  assert.equal(mixedPlan.courses[0].timeRange.startTime, '12:50');
+  assert.equal(mixedPlan.courses[0].timeRange.endTime, '15:20');
+
+  // Check staggered half-semester courses on same day/period do NOT falsely conflict
+  const staggeredPlan = computeSchedulePlan(
+    [
+      { id: 's1', code: 'P1', name: 'Giai đoạn 1', credits: 2, dayOfWeek: 2, startPeriod: 1, numPeriods: 5, startDateOverride: '2026-09-28', enabled: true },
+      { id: 's2', code: 'P2', name: 'Giai đoạn 2', credits: 2, dayOfWeek: 2, startPeriod: 1, numPeriods: 5, startDateOverride: '2026-12-07', enabled: true },
+    ],
+    [],
+    hcmusSettings
+  );
+  assert.equal(staggeredPlan.conflicts.length, 0);
+});
+

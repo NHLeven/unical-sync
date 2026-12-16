@@ -17,6 +17,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   GCAL_COLORS,
+  TIMETABLE_PRESETS,
   getGCalColor,
 } from './core/presets.js';
 import { computeSchedulePlan } from './core/scheduler.js';
@@ -54,10 +55,41 @@ export default function App() {
   );
 
   const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'import' | 'settings' | 'sync'
+  const [preferredPortalMode, setPreferredPortalMode] = useState('auto'); // 'auto' | 'hcmus'
   const [scheduleSubView, setScheduleSubView] = useState('grid'); // 'grid' | 'courses' | 'exams'
   const [editingCourse, setEditingCourse] = useState(null);
   const [editingExam, setEditingExam] = useState(null);
   const [banner, setBanner] = useState(null);
+
+  const applyDetectedPortalSettings = (portalMeta) => {
+    if (!portalMeta?.isHcmus) return;
+    setSettings((prev) => {
+      const targetPresetId = portalMeta.detectedCampus === 'cs1' ? 'hcmus_cs1' : 'hcmus_cs2';
+      const preset = TIMETABLE_PRESETS[targetPresetId];
+      const nextSemName = portalMeta.detectedSemesterName || prev.semesterName;
+      return {
+        ...prev,
+        presetId: targetPresetId,
+        periods: preset ? preset.periods.map((p) => ({ ...p })) : prev.periods,
+        semesterStartDate: portalMeta.earliestStartDate || prev.semesterStartDate,
+        semesterName: nextSemName,
+        calendarName: portalMeta.detectedSemesterName
+          ? `Lịch học & Lịch thi HCMUS — ${nextSemName}`
+          : prev.calendarName,
+      };
+    });
+  };
+
+  const handleSelectHcmusPreset = (campus = 'cs2') => {
+    const targetPresetId = campus === 'cs1' ? 'hcmus_cs1' : 'hcmus_cs2';
+    const preset = TIMETABLE_PRESETS[targetPresetId];
+    if (!preset) return;
+    setSettings((prev) => ({
+      ...prev,
+      presetId: targetPresetId,
+      periods: preset.periods.map((p) => ({ ...p })),
+    }));
+  };
 
   // Persist workspace to localStorage
   useEffect(() => {
@@ -75,13 +107,20 @@ export default function App() {
       const parsed = parsePortalInput(payload);
       if (parsed.courses.length === 0 && parsed.exams.length === 0) return;
 
+      applyDetectedPortalSettings(parsed.portalMeta);
+      if (parsed.portalMeta?.isHcmus) {
+        setPreferredPortalMode('hcmus');
+      }
+
       if (parsed.courses.length > 0 && parsed.exams.length > 0) {
         setCourses(parsed.courses);
         setExams(parsed.exams);
       } else if (parsed.courses.length > 0) {
         setCourses(parsed.courses);
+        setExams((prev) => prev.filter((e) => !String(e.id || '').startsWith('demo_')));
       } else if (parsed.exams.length > 0) {
         setExams(parsed.exams);
+        setCourses((prev) => prev.filter((c) => !String(c.id || '').startsWith('demo_')));
       }
 
       setActiveTab('schedule');
@@ -96,7 +135,6 @@ export default function App() {
       const payload = decodeHashPayload(window.location.hash);
       if (payload) {
         ingestIncomingPayload(payload);
-        // Clean hash cleanly without reload
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }
     };
@@ -119,19 +157,30 @@ export default function App() {
   const plan = useMemo(() => computeSchedulePlan(courses, exams, settings), [courses, exams, settings]);
 
   const handleImportResult = (parsed, { merge = false } = {}) => {
+    applyDetectedPortalSettings(parsed.portalMeta);
+    if (parsed.portalMeta?.isHcmus) {
+      setPreferredPortalMode('hcmus');
+    }
+
     if (merge) {
-      if (parsed.courses.length > 0) setCourses((prev) => [...prev, ...parsed.courses]);
-      if (parsed.exams.length > 0) setExams((prev) => [...prev, ...parsed.exams]);
+      if (parsed.courses.length > 0) {
+        setCourses((prev) => [...prev.filter((c) => !String(c.id || '').startsWith('demo_')), ...parsed.courses]);
+      }
+      if (parsed.exams.length > 0) {
+        setExams((prev) => [...prev.filter((e) => !String(e.id || '').startsWith('demo_')), ...parsed.exams]);
+      }
     } else {
       if (parsed.courses.length > 0) setCourses(parsed.courses);
       if (parsed.exams.length > 0) setExams(parsed.exams);
       if (parsed.courses.length > 0 && parsed.exams.length === 0 && parsed.source !== 'demo') {
-        // Keep existing exams if user only replaced class schedule
+        setExams((prev) => prev.filter((e) => !String(e.id || '').startsWith('demo_')));
       }
     }
     setBanner({
       type: 'success',
-      text: `Đã cập nhật ${parsed.courses.length} buổi học và ${parsed.exams.length} lịch thi.`,
+      text: `Đã cập nhật ${parsed.courses.length} buổi học và ${parsed.exams.length} lịch thi${
+        parsed.portalMeta?.isHcmus ? ` · Đã tự động áp dụng khung giờ ${parsed.portalMeta.portalType}` : ''
+      }.`,
     });
     setActiveTab('schedule');
     if (parsed.courses.length === 0 && parsed.exams.length > 0) {
@@ -393,6 +442,19 @@ export default function App() {
                 )}
                 <button
                   type="button"
+                  id="btn-quick-hcmus"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setPreferredPortalMode('hcmus');
+                    handleSelectHcmusPreset('cs2');
+                    setActiveTab('import');
+                  }}
+                >
+                  <GraduationCap size={14} />
+                  Tạo lịch HCMUS
+                </button>
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => setActiveTab('import')}
                 >
@@ -416,6 +478,7 @@ export default function App() {
                 ) : (
                   <TimetableGrid
                     courses={plan.courses}
+                    semesterStartDate={settings.semesterStartDate}
                     onSelectCourse={(c) => setEditingCourse(c)}
                   />
                 )}
@@ -495,17 +558,18 @@ export default function App() {
                               <div className="mono" style={{ fontWeight: 600, fontSize: '12.5px' }}>
                                 {course.weeksLabel} ({course.totalSessions} buổi)
                               </div>
-                              <div style={{ fontSize: '11.5px', color: 'var(--ink-muted)', marginTop: '2px' }}>
-                                {course.weeksSource === 'credits' ? (
+                              {course.firstDate && (
+                                <div className="mono" style={{ fontSize: '11.5px', color: 'var(--ink-secondary)', marginTop: '2px' }}>
+                                  {course.firstDate} → {course.lastDate}
+                                </div>
+                              )}
+                              {course.weeksSource === 'credits' && (
+                                <div style={{ marginTop: '3px' }}>
                                   <span className="pill pill-auto" title={course.creditCalc.explanation}>
                                     Tự tính: {course.creditCalc.explanation}
                                   </span>
-                                ) : (
-                                  <span>
-                                    {course.firstDate} → {course.lastDate}
-                                  </span>
-                                )}
-                              </div>
+                                </div>
+                              )}
                             </td>
                             <td>
                               <div style={{ fontWeight: 600 }}>{course.room || '—'}</div>
@@ -657,7 +721,13 @@ export default function App() {
         )}
 
         {/* Tab 2: Import from Portal */}
-        {activeTab === 'import' && <PortalImportTab onImportResult={handleImportResult} />}
+        {activeTab === 'import' && (
+          <PortalImportTab
+            initialPortalMode={preferredPortalMode}
+            onImportResult={handleImportResult}
+            onSelectHcmusPreset={handleSelectHcmusPreset}
+          />
+        )}
 
         {/* Tab 3: Period Timetable & Credits Settings */}
         {activeTab === 'settings' && (

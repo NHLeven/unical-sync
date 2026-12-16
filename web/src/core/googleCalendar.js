@@ -28,13 +28,28 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
       course.courseType === 'TH' && !/\(th\)|thực hành/i.test(course.name) ? ' (TH)' : '';
     const summary = `${prefix}${course.name}${thTag}`.trim();
 
+    const campusLabel =
+      course.campus === 'cs2'
+        ? 'ĐH KHTN CS2 (Linh Trung)'
+        : course.campus === 'cs1'
+        ? 'ĐH KHTN CS1 (227 Nguyễn Văn Cừ)'
+        : '';
+
+    const cleanRoomCode = course.rawRoomCode || String(course.room || '').replace(/\s*\(CS[12]\)\s*/i, '').trim();
+    const formattedLocation = cleanRoomCode
+      ? campusLabel
+        ? `Phòng ${cleanRoomCode.replace(/^phòng\s+/i, '')} — ${campusLabel}`
+        : `Phòng ${course.room.replace(/^phòng\s+/i, '')}`
+      : campusLabel;
+
     const descLines = [
       `Môn học: ${course.name}`,
       course.code ? `Mã học phần: ${course.code}${course.group ? ` • Nhóm: ${course.group}` : ''}` : null,
       `Số tín chỉ: ${course.credits} TC (${course.courseType === 'TH' ? 'Thực hành' : 'Lý thuyết'} • ${course.creditCalc.periodsPerCredit} tiết/TC)`,
       `Khung tiết: ${course.timeRange.periodLabel} (${course.numPeriods} tiết) • ${course.timeRange.startTime} – ${course.timeRange.endTime}`,
-      `Lịch tuần: ${course.weeksLabel} (${course.totalSessions} buổi)`,
+      `Lịch tuần: ${course.weeksLabel} (${course.totalSessions} buổi${course.firstDate ? ` • ${course.firstDate} → ${course.lastDate}` : ''})`,
       course.weeksSource === 'credits' ? `Tính tuần tự động: ${course.creditCalc.explanation}` : null,
+      campusLabel ? `Cơ sở: ${campusLabel}` : null,
       course.room ? `Phòng học: ${course.room}` : null,
       course.lecturer ? `Giảng viên: ${course.lecturer}` : null,
       course.notes ? `Ghi chú: ${course.notes}` : null,
@@ -46,7 +61,7 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
       if (!seg.startDate) return;
       const eventBody = {
         summary,
-        location: course.room ? `Phòng ${course.room.replace(/^phòng\s+/i, '')}` : '',
+        location: formattedLocation,
         description: descLines.join('\n'),
         start: {
           dateTime: `${seg.startDate}T${course.timeRange.startTime}:00`,

@@ -6,9 +6,13 @@ Công cụ dành cho sinh viên Việt Nam đọc lịch học & lịch thi tr�
 
 ## Tính năng chính
 
-- **Đọc trực tiếp từ portal khi đang đăng nhập**: Đi kèm **Chrome / Edge Extension (Manifest V3)** (hỗ trợ gom cả Lịch học + Lịch thi qua nhiều trang, xử lý bảng gộp dòng `rowspan` và lịch lưới tuần) + **Bookmarklet 1 chạm** + dán bảng / tải `.html`, `.xls`, `.csv`, `.json`.
+- **Chế độ chuyên biệt cho ĐH Khoa học Tự nhiên — ĐHQG-HCM (HCMUS / `portal.hcmus.edu.vn`)**:
+  - Đọc trực tiếp cú pháp cột `Lịch Học` của HCMUS (`T2(1-5)-P.cs2:E106`, `T4(1-2.5)-P.cs2:PM_D202`, `T5(8.5-10)-P.cs2:PM_B4-2_5.2`, `T4(3.5-5)-P.cs2:PM_D202`…) và cột `Tuần bắt đầu` riêng cho từng môn.
+  - Khung giờ chính thức chuẩn cho cả **Cơ sở 2 — Linh Trung** (`Tiết 1: 07:30`, chiều `Tiết 6: 12:40`, 4 ca thực hành `2.5 tiết`: `1–2.5` `07:30–09:35`, `3.5–5` `09:45–11:50`, `6–7.5` `12:40–14:45`, `8.5–10` `14:55–17:00`) và **Cơ sở 1 — 227 Nguyễn Văn Cừ** (`Tiết 1: 07:00`, chiều `Tiết 7: 12:50`, tối `Tiết 13: 18:00`), tự nhận diện cơ sở theo từng môn qua tiền tố `P.cs1:` / `P.cs2:`.
+  - Khi quét bằng Bookmarklet/Extension hoặc `Ctrl+A → Ctrl+C` toàn trang *Kết Quả Đăng Ký Học Phần*, tự động bỏ qua môn chưa xếp lịch (như `BAA00030`) và gộp thông minh 2 bảng (*đã được duyệt* + *đã đăng ký*) không bị nhân đôi môn.
+- **Đọc trực tiếp từ portal mọi trường khi đang đăng nhập**: Đi kèm **Chrome / Edge Extension (Manifest V3)** (hỗ trợ gom cả Lịch học + Lịch thi qua nhiều trang, xử lý bảng gộp dòng `rowspan` và lịch lưới tuần) + **Bookmarklet 1 chạm** + dán bảng / tải `.html`, `.xls`, `.csv`, `.json`.
 - **Quy đổi số tiết & số tín chỉ chính xác**:
-  - 6 khung giờ đại học Việt Nam có sẵn (45 phút từ 07:00, 45 phút từ 07:30, 50 phút từ 07:00, Bách Khoa TP.HCM HCMUT, Bách Khoa Hà Nội HUST, hệ Ca/Slot FPT–UEH) + trình chỉnh sửa từng tiết.
+  - 8 khung giờ đại học Việt Nam có sẵn (HCMUS CS2 Linh Trung, HCMUS CS1 Nguyễn Văn Cừ, 45 phút từ 07:00, 45 phút từ 07:30, 50 phút từ 07:00, Bách Khoa TP.HCM HCMUT, Bách Khoa Hà Nội HUST, hệ Ca/Slot FPT–UEH) + trình chỉnh sửa từng tiết.
   - Tự tính số tuần theo số tín chỉ (**15 tiết/TC lý thuyết**, **30 tiết/TC thực hành**) khi portal không có chuỗi tuần; tự tách các chuỗi nghỉ lễ kiểu Edusoft (`12345--8901234567`) thành từng đoạn lặp `RRULE` gọn gàng.
   - Cảnh báo trùng lịch học / trùng lịch thi tự động.
 - **Đẩy trực tiếp vào Google Calendar (OAuth 2.0 + Calendar API v3)**:
