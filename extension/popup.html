@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>UniCal Sync — Quét Portal</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="header">
+        <div class="brand">
+          <div class="logo-dot">U</div>
+          <div>
+            <h1>UniCal Sync</h1>
+            <p class="subtitle">Đọc lịch học &amp; lịch thi trực tiếp từ portal</p>
+          </div>
+        </div>
+        <span id="portalBadge" class="badge">Sẵn sàng</span>
+      </header>
+
+      <section class="card">
+        <div class="tab-info">
+          <span class="label">Trang đang mở</span>
+          <div id="currentHost" class="host-name">Đang kiểm tra…</div>
+        </div>
+        <button id="scanBtn" class="btn btn-primary" type="button">
+          Quét lịch học / lịch thi trang này
+        </button>
+        <p class="hint">
+          Mẹo: Mở trang <strong>Thời khóa biểu</strong> rồi bấm Quét, sau đó chuyển sang trang
+          <strong>Lịch thi</strong> và bấm Quét lần nữa để gom chung cả hai!
+        </p>
+      </section>
+
+      <section id="statusBox" class="status hidden"></section>
+
+      <section class="card">
+        <div class="bucket-head">
+          <span class="label">Dữ liệu đã gom</span>
+          <button id="clearBtn" class="btn-link" type="button">Xóa hết</button>
+        </div>
+        <div class="stats-grid">
+          <div class="stat">
+            <strong id="statTables">0</strong>
+            <span>Bảng đã quét</span>
+          </div>
+          <div class="stat">
+            <strong id="statGrid">0</strong>
+            <span>Ô lịch lưới</span>
+          </div>
+          <div class="stat">
+            <strong id="statPages">0</strong>
+            <span>Trang portal</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <label class="label" for="appUrlInput">Địa chỉ UniCal Web App</label>
+        <input
+          id="appUrlInput"
+          class="input"
+          type="url"
+          placeholder="https://nhleven.github.io/unical-sync/"
+          value="https://nhleven.github.io/unical-sync/"
+        />
+        <div class="actions-row">
+          <button id="openAppBtn" class="btn btn-accent" type="button" disabled>
+            Mở UniCal Web App
+          </button>
+          <button id="copyJsonBtn" class="btn btn-secondary" type="button" disabled>
+            Copy JSON
+          </button>
+        </div>
+      </section>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
