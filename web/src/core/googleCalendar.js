@@ -1,23 +1,94 @@
 import { DEFAULT_SETTINGS, DEFAULT_EXAM_COLOR_ID } from './presets.js';
 
-const GCAL_API_BASE = 'https://www.googleapis.com/calendar/v3';
-const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar';
+/**
+ * Compute RFC 3339 UTC offset suffix (e.g. "+07:00") for an IANA timezone.
+ */
+export function getTimezoneOffsetSuffix(timeZone = 'Asia/Ho_Chi_Minh') {
+  if (/^Asia\/(Ho_Chi_Minh|Saigon|Bangkok|Phnom_Penh|Vientiane|Jakarta)$/i.test(timeZone)) {
+    return '+07:00';
+  }
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      timeZoneName: 'longOffset',
+    }).formatToParts(new Date());
+    const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value || '';
+    const m = tzPart.match(/GMT([+-]\d{2}:\d{2})/);
+    if (m) return m[1];
+  } catch {
+    // Fallback to Vietnam GMT+7
+  }
+  return '+07:00';
+}
 
 /**
- * Convert an enriched schedule plan into ready-to-insert Google Calendar API v3 event payloads.
+ * Extract local "YYYYMMDDTHHMMSS" stamp from an ISO/RFC3339 dateTime string
+ * (safely stripping any trailing "+07:00" or "Z" offset first!).
+ */
+export function toIcsLocalStamp(isoDateTime) {
+  const localPart = String(isoDateTime || '')
+    .trim()
+    .replace(/([+-]\d{2}:\d{2}|Z)$/i, '')
+    .replace(/\.\d+$/, '');
+  return localPart.replace(/[-:]/g, '');
+}
+
+/**
+ * Build a 1-click Google Calendar TEMPLATE URL for adding a single course series or exam
+ * straight in the browser with zero setup.
+ */
+export function buildGoogleCalendarTemplateUrl({
+  summary,
+  startDateTime,
+  endDateTime,
+  timeZone = 'Asia/Ho_Chi_Minh',
+  location = '',
+  description = '',
+  recurrenceRule = '',
+}) {
+  const startStamp = toIcsLocalStamp(startDateTime);
+  const endStamp = toIcsLocalStamp(endDateTime);
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: summary || 'Lịch học',
+    dates: `${startStamp}/${endStamp}`,
+    ctz: timeZone,
+  });
+  if (location) params.set('location', location);
+  if (description) params.set('details', description);
+  if (recurrenceRule) params.set('recur', recurrenceRule);
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+/**
+ * Normalize reminder minutes to Google Calendar & Apps Script rules:
+ * - 5 <= minutes <= 40320 (4 weeks) for Apps Script compatibility
+ * - At most 5 reminders per event, deduplicated and sorted ascending
+ */
+function normalizeReminders(list, fallback) {
+  const raw = Array.isArray(list) ? list : fallback;
+  const unique = Array.from(
+    new Set(
+      raw
+        .map((m) => parseInt(m, 10))
+        .filter((m) => Number.isFinite(m) && m >= 5 && m <= 40320)
+    )
+  ).sort((a, b) => a - b);
+  return unique.slice(0, 5);
+}
+
+/**
+ * Convert an enriched schedule plan into canonical Google Calendar event descriptors.
+ * - Valid RFC 3339 dateTime with explicit timezone offset (e.g. "2026-09-28T07:30:00+07:00")
  * - Contiguous week segments use clean RRULE:FREQ=WEEKLY;COUNT=N
  * - Distinct Google Calendar colorId (1..11) per course, Tomato ("11") for exams
- * - Custom reminders for classes and exams
- * - Tagged via extendedProperties.private so re-syncing can cleanly replace without duplicates
+ * - Direct 1-click Google Calendar TEMPLATE link on every item
  */
 export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
   const tz = settings.timezone || 'Asia/Ho_Chi_Minh';
-  const classReminders = (settings.classReminders || [30, 10])
-    .map((m) => parseInt(m, 10))
-    .filter((m) => Number.isFinite(m) && m >= 0 && m <= 40320);
-  const examReminders = (settings.examReminders || [1440, 120, 30])
-    .map((m) => parseInt(m, 10))
-    .filter((m) => Number.isFinite(m) && m >= 0 && m <= 40320);
+  const tzOffset = getTimezoneOffsetSuffix(tz);
+  const classReminders = normalizeReminders(settings.classReminders, [30, 10]);
+  const examReminders = normalizeReminders(settings.examReminders, [1440, 120, 30]);
 
   const events = [];
 
@@ -35,7 +106,11 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
         ? 'ĐH KHTN CS1 (227 Nguyễn Văn Cừ)'
         : '';
 
-    const cleanRoomCode = course.rawRoomCode || String(course.room || '').replace(/\s*\(CS[12]\)\s*/i, '').trim();
+    const cleanRoomCode =
+      course.rawRoomCode ||
+      String(course.room || '')
+        .replace(/\s*\(CS[12]\)\s*/i, '')
+        .trim();
     const formattedLocation = cleanRoomCode
       ? campusLabel
         ? `Phòng ${cleanRoomCode.replace(/^phòng\s+/i, '')} — ${campusLabel}`
@@ -57,18 +132,25 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
       '— Đồng bộ tự động bởi UniCal Sync',
     ].filter((line) => line !== null);
 
+    const description = descLines.join('\n');
+
     (course.segments || []).forEach((seg, segIdx) => {
       if (!seg.startDate) return;
+      const startDateTime = `${seg.startDate}T${course.timeRange.startTime}:00${tzOffset}`;
+      const endDateTime = `${seg.startDate}T${course.timeRange.endTime}:00${tzOffset}`;
+      const rrule = seg.count > 1 ? `RRULE:FREQ=WEEKLY;COUNT=${seg.count}` : '';
+      const syncKey = `${course.id}_seg${segIdx}`;
+
       const eventBody = {
         summary,
         location: formattedLocation,
-        description: descLines.join('\n'),
+        description,
         start: {
-          dateTime: `${seg.startDate}T${course.timeRange.startTime}:00`,
+          dateTime: startDateTime,
           timeZone: tz,
         },
         end: {
-          dateTime: `${seg.startDate}T${course.timeRange.endTime}:00`,
+          dateTime: endDateTime,
           timeZone: tz,
         },
         colorId: String(course.colorId || '7'),
@@ -84,19 +166,30 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
             unicalApp: 'unical-sync',
             unicalSemester: settings.semesterName || 'default',
             unicalItemType: 'class',
-            unicalSyncKey: `${course.id}_seg${segIdx}`,
+            unicalSyncKey: syncKey,
           },
         },
       };
 
-      if (seg.count > 1) {
-        eventBody.recurrence = [`RRULE:FREQ=WEEKLY;COUNT=${seg.count}`];
+      if (rrule) {
+        eventBody.recurrence = [rrule];
       }
 
       events.push({
         kind: 'class',
         sourceId: course.id,
+        repeatCount: seg.count,
+        remindersMinutes: classReminders,
         label: `${summary} (${seg.count > 1 ? `T${seg.startWeek}–${seg.endWeek}` : `T${seg.startWeek}`})`,
+        templateUrl: buildGoogleCalendarTemplateUrl({
+          summary,
+          startDateTime,
+          endDateTime,
+          timeZone: tz,
+          location: formattedLocation,
+          description,
+          recurrenceRule: rrule,
+        }),
         body: eventBody,
       });
     });
@@ -106,7 +199,7 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
     if (exam.enabled === false || !exam.date) continue;
     const examLabel = (exam.examType || 'Cuối kỳ').toUpperCase();
     const codePart = settings.includeCourseCodeInTitle && exam.code ? `[${exam.code}] ` : '';
-    const summary = `📝 THI ${examLabel}: ${codePart}${exam.name}`.trim();
+    const summary = `THI ${examLabel}: ${codePart}${exam.name}`.trim();
     const location = [
       exam.room ? `Phòng ${exam.room.replace(/^phòng\s+/i, '')}` : '',
       exam.seatNumber ? exam.seatNumber : '',
@@ -128,20 +221,34 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
       '— Đồng bộ tự động bởi UniCal Sync',
     ].filter((line) => line !== null);
 
+    const description = descLines.join('\n');
+    const startDateTime = `${exam.date}T${exam.timeRange.startTime}:00${tzOffset}`;
+    const endDateTime = `${exam.date}T${exam.timeRange.endTime}:00${tzOffset}`;
+
     events.push({
       kind: 'exam',
       sourceId: exam.id,
+      repeatCount: 1,
+      remindersMinutes: examReminders,
       label: `${summary} (${exam.date})`,
+      templateUrl: buildGoogleCalendarTemplateUrl({
+        summary,
+        startDateTime,
+        endDateTime,
+        timeZone: tz,
+        location,
+        description,
+      }),
       body: {
         summary,
         location,
-        description: descLines.join('\n'),
+        description,
         start: {
-          dateTime: `${exam.date}T${exam.timeRange.startTime}:00`,
+          dateTime: startDateTime,
           timeZone: tz,
         },
         end: {
-          dateTime: `${exam.date}T${exam.timeRange.endTime}:00`,
+          dateTime: endDateTime,
           timeZone: tz,
         },
         colorId: String(exam.colorId || DEFAULT_EXAM_COLOR_ID),
@@ -168,261 +275,319 @@ export function buildGoogleCalendarEvents(plan, settings = DEFAULT_SETTINGS) {
 }
 
 /**
- * Load Google Identity Services (GIS) OAuth script dynamically in browser.
+ * Build compact JSON payload used by Google Apps Script (both direct paste-and-run & 1-click Web App webhook).
  */
-let gisPromise = null;
-export function loadGisScript() {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Google OAuth chỉ khả dụng trên trình duyệt.'));
-  }
-  if (window.google?.accounts?.oauth2) {
-    return Promise.resolve(window.google.accounts.oauth2);
-  }
-  if (!gisPromise) {
-    gisPromise = new Promise((resolve, reject) => {
-      const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
-      if (existing) {
-        existing.addEventListener('load', () => resolve(window.google?.accounts?.oauth2));
-        existing.addEventListener('error', () => reject(new Error('Không thể tải Google Identity Services.')));
-        return;
-      }
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      script.onload = () => {
-        if (window.google?.accounts?.oauth2) resolve(window.google.accounts.oauth2);
-        else reject(new Error('Google Identity Services đã tải nhưng thiếu oauth2 client.'));
-      };
-      script.onerror = () => {
-        gisPromise = null;
-        reject(new Error('Không thể kết nối tới accounts.google.com để đăng nhập Google.'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return gisPromise;
-}
+export function buildAppsScriptPayload(
+  plan,
+  settings = DEFAULT_SETTINGS,
+  { replaceExisting = true, webhookSecret = '' } = {}
+) {
+  const tz = settings.timezone || 'Asia/Ho_Chi_Minh';
+  const events = buildGoogleCalendarEvents(plan, settings);
 
-/**
- * Request an OAuth 2.0 access token from the student's Google account using their Client ID.
- */
-export async function requestGoogleAccessToken(clientId) {
-  const trimmed = String(clientId || '').trim();
-  if (!trimmed) {
-    throw new Error('Vui lòng nhập Google OAuth Client ID trước khi đăng nhập.');
-  }
-  const oauth2 = await loadGisScript();
-  return new Promise((resolve, reject) => {
-    const tokenClient = oauth2.initTokenClient({
-      client_id: trimmed,
-      scope: GCAL_SCOPE,
-      callback: (response) => {
-        if (response.error) {
-          reject(new Error(`Google OAuth lỗi: ${response.error_description || response.error}`));
-          return;
-        }
-        resolve({
-          accessToken: response.access_token,
-          expiresIn: Number(response.expires_in) || 3600,
-          obtainedAt: Date.now(),
-        });
-      },
-      error_callback: (err) => {
-        reject(new Error(err?.message || 'Cửa sổ đăng nhập Google đã bị đóng hoặc bị trình duyệt chặn popup.'));
-      },
-    });
-    tokenClient.requestAccessToken({ prompt: 'consent' });
-  });
-}
-
-async function gcalFetch(path, accessToken, options = {}) {
-  const res = await fetch(`${GCAL_API_BASE}${path}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
-
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = data?.error?.message || `HTTP ${res.status}`;
-    const err = new Error(msg);
-    err.status = res.status;
-    throw err;
-  }
-  return data;
-}
-
-export async function listUserCalendars(accessToken) {
-  const data = await gcalFetch('/users/me/calendarList?minAccessRole=writer', accessToken);
-  return (data.items || []).map((cal) => ({
-    id: cal.id,
-    summary: cal.summary,
-    primary: Boolean(cal.primary),
-    backgroundColor: cal.backgroundColor || '#039BE5',
-  }));
-}
-
-export async function findOrCreateSemesterCalendar(accessToken, calendarName, timezone = 'Asia/Ho_Chi_Minh') {
-  const calendars = await listUserCalendars(accessToken);
-  const normalizedTarget = calendarName.trim().toLowerCase();
-  const existing = calendars.find((c) => c.summary.trim().toLowerCase() === normalizedTarget);
-  if (existing) {
-    return { calendar: existing, created: false };
-  }
-  const created = await gcalFetch('/calendars', accessToken, {
-    method: 'POST',
-    body: JSON.stringify({
-      summary: calendarName.trim(),
-      description: 'Lịch học và lịch thi đại học được đồng bộ tự động từ portal bởi UniCal Sync.',
-      timeZone: timezone,
-    }),
-  });
   return {
-    calendar: { id: created.id, summary: created.summary, primary: false },
-    created: true,
+    app: 'unical-sync',
+    version: 2,
+    secret: webhookSecret || '',
+    semesterName: settings.semesterName || 'Học kỳ',
+    calendarName: settings.calendarName || 'Lịch học & Lịch thi',
+    syncTarget: settings.syncTarget === 'primary' ? 'primary' : 'dedicated',
+    timeZone: tz,
+    replaceExisting: Boolean(replaceExisting),
+    events: events.map((ev) => ({
+      syncKey: ev.body.extendedProperties?.private?.unicalSyncKey || ev.sourceId,
+      itemType: ev.kind,
+      summary: ev.body.summary,
+      location: ev.body.location || '',
+      description: ev.body.description || '',
+      startIso: ev.body.start.dateTime,
+      endIso: ev.body.end.dateTime,
+      repeatCount: ev.repeatCount || 1,
+      colorId: String(ev.body.colorId || '7'),
+      reminders: ev.remindersMinutes || [],
+    })),
   };
 }
 
-export async function clearPreviouslySyncedEvents(
-  accessToken,
-  calendarId,
-  semesterName,
-  onProgress = () => {}
+/**
+ * Generate a 100% self-contained Google Apps Script (Code.gs) that requires ZERO Google Cloud Project
+ * and ZERO OAuth Client ID:
+ * - Mode A (30s Instant Run): Paste into https://script.google.com and click ▶ Run (syncUniCalSchedule is first!)
+ * - Mode B (1-Click Webhook): Deploy as Web App ("Anyone") and paste the /exec URL into UniCal Sync for 1-click pushes forever.
+ */
+export function generateGoogleAppsScript(
+  plan,
+  settings = DEFAULT_SETTINGS,
+  { replaceExisting = true, webhookSecret = '' } = {}
 ) {
-  const query = new URLSearchParams({
-    maxResults: '250',
-    privateExtendedProperty: `unicalApp=unical-sync`,
-  });
-  const data = await gcalFetch(
-    `/calendars/${encodeURIComponent(calendarId)}/events?${query.toString()}`,
-    accessToken
-  );
+  const payload = buildAppsScriptPayload(plan, settings, { replaceExisting, webhookSecret });
+  const payloadJson = JSON.stringify(payload, null, 2);
 
-  const items = (data.items || []).filter(
-    (ev) => !semesterName || ev.extendedProperties?.private?.unicalSemester === semesterName
-  );
+  return `/**
+ * ============================================================================
+ * UNICAL SYNC — ĐỒNG BỘ LỊCH HỌC & LỊCH THI LÊN GOOGLE CALENDAR
+ * Không cần Google Cloud Console • Không cần OAuth Client ID • Đủ 11 màu & Nhắc nhở
+ *
+ * CÁCH CHẠY NGAY (30 GIÂY):
+ *   1. Nhấn Ctrl+S để lưu dự án.
+ *   2. Đảm bảo ô chọn hàm phía trên đang là "syncUniCalSchedule" rồi bấm nút ▶ Chạy (Run).
+ *   3. Lần đầu chạy: Bấm "Xem lại quyền" -> Chọn tài khoản Google của bạn ->
+ *      (Nếu hiện cảnh báo ứng dụng cá nhân: bấm "Nâng cao / Advanced" -> "Đi tới ... (không an toàn)")
+ *      -> Bấm "Cho phép / Allow".
+ *
+ * TÙY CHỌN ĐỒNG BỘ 1 CHẠM TỪ WEB CHO CÁC KỲ SAU:
+ *   Bấm "Triển khai (Deploy)" -> "Tùy chọn triển khai mới (New deployment)" ->
+ *   Chọn loại "Ứng dụng web (Web app)" -> Thực thi dưới dạng: "Tôi (Me)" ->
+ *   Ai có quyền truy cập: "Bất kỳ ai (Anyone)" -> Copy URL (.../exec) dán vào UniCal Sync.
+ * ============================================================================
+ */
 
-  let deleted = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    const ev = items[i];
-    onProgress({
-      phase: 'cleaning',
-      current: i + 1,
-      total: items.length,
-      message: `Đang dọn sự kiện cũ (${i + 1}/${items.length}): ${ev.summary || ''}`,
-    });
-    await gcalFetch(
-      `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(ev.id)}`,
-      accessToken,
-      { method: 'DELETE' }
-    );
-    deleted += 1;
-    await sleep(90);
-  }
-  return deleted;
+var WEBHOOK_SECRET = ${JSON.stringify(webhookSecret || '')};
+
+/**
+ * Bấm nút ▶ Chạy (Run) hàm này để đẩy ngay lịch học & lịch thi hiện tại vào Google Calendar!
+ */
+function syncUniCalSchedule() {
+  var result = runUniCalSync_(EMBEDDED_PAYLOAD_);
+  Logger.log('✅ ĐỒNG BỘ THÀNH CÔNG!');
+  Logger.log('• Lịch đích: ' + result.calendarName);
+  Logger.log('• Đã dọn sự kiện cũ của kỳ này: ' + result.deletedCount);
+  Logger.log('• Đã tạo mới: ' + result.createdCount + ' chuỗi lịch học / lịch thi');
+  return result;
 }
 
 /**
- * Push all planned classes & exams directly to Google Calendar with colorId, reminders, and progress updates.
+ * Webhook nhận lệnh đẩy 1 chạm trực tiếp từ giao diện UniCal Sync Web App.
  */
-export async function syncPlanToGoogleCalendar({
-  accessToken,
+function doPost(e) {
+  try {
+    var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '';
+    if (!raw) throw new Error('Không nhận được dữ liệu lịch từ Web App.');
+    var incoming = JSON.parse(raw);
+    if (WEBHOOK_SECRET && incoming.secret !== WEBHOOK_SECRET) {
+      throw new Error('Mã bảo mật Webhook không khớp. Hãy copy lại mã Apps Script mới nhất hoặc kiểm tra mã bảo mật.');
+    }
+    var res = runUniCalSync_(incoming);
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: true, result: res }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function doGet() {
+  return ContentService
+    .createTextOutput(JSON.stringify({ ok: true, app: 'UniCal Sync Webhook Ready' }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function runUniCalSync_(payload) {
+  var tz = payload.timeZone || 'Asia/Ho_Chi_Minh';
+  var cal;
+
+  if (payload.syncTarget === 'primary') {
+    cal = CalendarApp.getDefaultCalendar();
+  } else {
+    var targetName = (payload.calendarName || 'Lịch học & Lịch thi').trim();
+    var found = CalendarApp.getCalendarsByName(targetName);
+    if (found && found.length > 0) {
+      cal = found[0];
+      cal.setTimeZone(tz);
+    } else {
+      cal = CalendarApp.createCalendar(targetName, {
+        timeZone: tz,
+        summary: 'Lịch học và lịch thi đại học được đồng bộ tự động bởi UniCal Sync.'
+      });
+    }
+    try { cal.setSelected(true); } catch (_) {}
+  }
+
+  var COLOR_MAP = {
+    '1': CalendarApp.EventColor.PALE_BLUE,
+    '2': CalendarApp.EventColor.PALE_GREEN,
+    '3': CalendarApp.EventColor.MAUVE,
+    '4': CalendarApp.EventColor.PALE_RED,
+    '5': CalendarApp.EventColor.YELLOW,
+    '6': CalendarApp.EventColor.ORANGE,
+    '7': CalendarApp.EventColor.CYAN,
+    '8': CalendarApp.EventColor.GRAY,
+    '9': CalendarApp.EventColor.BLUE,
+    '10': CalendarApp.EventColor.GREEN,
+    '11': CalendarApp.EventColor.RED
+  };
+
+  var deletedCount = 0;
+  if (payload.replaceExisting !== false) {
+    var cleanStart = new Date(Date.now() - 365 * 86400000);
+    var cleanEnd = new Date(Date.now() + 730 * 86400000);
+    var items = payload.events || [];
+    for (var k = 0; k < items.length; k++) {
+      var st = new Date(items[k].startIso);
+      if (!isNaN(st.getTime())) {
+        if (st.getTime() - 30 * 86400000 < cleanStart.getTime()) {
+          cleanStart = new Date(st.getTime() - 30 * 86400000);
+        }
+        if (st.getTime() + 300 * 86400000 > cleanEnd.getTime()) {
+          cleanEnd = new Date(st.getTime() + 300 * 86400000);
+        }
+      }
+    }
+
+    var existing = cal.getEvents(cleanStart, cleanEnd);
+    var deletedSeries = {};
+    for (var i = 0; i < existing.length; i++) {
+      var ev = existing[i];
+      if (ev.getTag('unicalApp') !== 'unical-sync') continue;
+      if (payload.semesterName && ev.getTag('unicalSemester') !== payload.semesterName) continue;
+      if (ev.isRecurringEvent()) {
+        var series = ev.getEventSeries();
+        var sid = series.getId();
+        if (!deletedSeries[sid]) {
+          deletedSeries[sid] = true;
+          series.deleteEventSeries();
+          deletedCount++;
+        }
+      } else {
+        ev.deleteEvent();
+        deletedCount++;
+      }
+    }
+  }
+
+  // Kiểm tra múi giờ của Script để tránh lệch 1 giờ DST nếu tài khoản Google đặt múi giờ Mỹ/Châu Âu
+  var scriptTz = Session.getScriptTimeZone() || '';
+  var canUseNativeSeries =
+    scriptTz === tz ||
+    /^(Asia\\/(Ho_Chi_Minh|Saigon|Bangkok|Phnom_Penh|Vientiane|Jakarta)|Etc\\/GMT-7)$/i.test(scriptTz);
+
+  var createdCount = 0;
+  var list = payload.events || [];
+
+  for (var j = 0; j < list.length; j++) {
+    var item = list[j];
+    var startDt = new Date(item.startIso);
+    var endDt = new Date(item.endIso);
+    var count = Math.max(1, Number(item.repeatCount) || 1);
+    var opts = {
+      location: item.location || '',
+      description: item.description || ''
+    };
+    var colorEnum = COLOR_MAP[String(item.colorId)] || CalendarApp.EventColor.CYAN;
+
+    if (count > 1 && canUseNativeSeries) {
+      var rec = CalendarApp.newRecurrence().addWeeklyRule().times(count);
+      var ser = cal.createEventSeries(item.summary, startDt, endDt, rec, opts);
+      applyMetaAndReminders_(ser, colorEnum, item.reminders, payload.semesterName);
+      createdCount++;
+    } else if (count > 1) {
+      for (var w = 0; w < count; w++) {
+        var occStart = new Date(startDt.getTime() + w * 7 * 86400000);
+        var occEnd = new Date(endDt.getTime() + w * 7 * 86400000);
+        var occEv = cal.createEvent(item.summary, occStart, occEnd, opts);
+        applyMetaAndReminders_(occEv, colorEnum, item.reminders, payload.semesterName);
+      }
+      createdCount++;
+    } else {
+      var single = cal.createEvent(item.summary, startDt, endDt, opts);
+      applyMetaAndReminders_(single, colorEnum, item.reminders, payload.semesterName);
+      createdCount++;
+    }
+  }
+
+  return {
+    calendarName: cal.getName(),
+    calendarId: cal.getId(),
+    deletedCount: deletedCount,
+    createdCount: createdCount
+  };
+}
+
+function applyMetaAndReminders_(target, colorEnum, reminders, semesterName) {
+  try { target.setColor(colorEnum); } catch (_) {}
+  target.setTag('unicalApp', 'unical-sync');
+  target.setTag('unicalSemester', semesterName || 'default');
+  if (reminders && reminders.length > 0) {
+    target.removeAllReminders();
+    for (var r = 0; r < Math.min(5, reminders.length); r++) {
+      var mins = Math.max(5, Math.min(40320, Math.round(Number(reminders[r]) || 10)));
+      target.addPopupReminder(mins);
+    }
+  }
+}
+
+var EMBEDDED_PAYLOAD_ = ${payloadJson};
+`;
+}
+
+/**
+ * Push schedule directly from the browser to the user's deployed Google Apps Script Web App (/exec).
+ * Uses `text/plain;charset=utf-8` so the browser performs a simple CORS POST (no OPTIONS preflight block!).
+ */
+export async function pushViaAppsScriptWebhook({
+  webhookUrl,
+  webhookSecret = '',
   plan,
-  settings,
-  targetCalendarId = '',
+  settings = DEFAULT_SETTINGS,
   replaceExisting = true,
-  onProgress = () => {},
 }) {
-  const events = buildGoogleCalendarEvents(plan, settings);
-  if (events.length === 0) {
+  const url = String(webhookUrl || '').trim();
+  if (!url) {
+    throw new Error('Vui lòng dán URL ứng dụng web Apps Script (kết thúc bằng /exec).');
+  }
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(?:\?.*)?$/i.test(url)) {
+    if (/\/dev(?:\?.*)?$/i.test(url) || /script\.google\.com\/home\/projects/i.test(url)) {
+      throw new Error(
+        'URL bạn dán là link chỉnh sửa hoặc bản /dev. Hãy vào "Triển khai → Tùy chọn triển khai mới → Ứng dụng web (Ai có quyền truy cập: Bất kỳ ai)" và copy đúng link kết thúc bằng /exec.'
+      );
+    }
+    throw new Error('URL Webhook không hợp lệ. Link chuẩn có dạng: https://script.google.com/macros/s/.../exec');
+  }
+
+  const payload = buildAppsScriptPayload(plan, settings, { replaceExisting, webhookSecret });
+  if (payload.events.length === 0) {
     throw new Error('Không có buổi học hoặc lịch thi nào đang được bật để đồng bộ.');
   }
 
-  let calendarId = targetCalendarId;
-  let calendarSummary = settings.calendarName || 'Lịch học đại học';
-
-  if (settings.syncTarget === 'primary' && !calendarId) {
-    calendarId = 'primary';
-    calendarSummary = 'Lịch chính (Primary)';
-  } else if (!calendarId) {
-    onProgress({
-      phase: 'calendar',
-      current: 0,
-      total: events.length,
-      message: `Đang chuẩn bị lịch "${calendarSummary}"…`,
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
     });
-    const res = await findOrCreateSemesterCalendar(accessToken, calendarSummary, settings.timezone);
-    calendarId = res.calendar.id;
-    calendarSummary = res.calendar.summary;
-  }
-
-  let deletedCount = 0;
-  if (replaceExisting) {
-    deletedCount = await clearPreviouslySyncedEvents(
-      accessToken,
-      calendarId,
-      settings.semesterName,
-      onProgress
+  } catch {
+    throw new Error(
+      'Không kết nối được tới Apps Script Web App. Hãy kiểm tra khi Deploy bạn đã chọn "Ai có quyền truy cập: Bất kỳ ai (Anyone)" chưa, sau đó tạo bản triển khai mới (New deployment).'
     );
   }
 
-  let createdCount = 0;
-  const failedItems = [];
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(
+      'Apps Script trả về trang HTML thay vì JSON — thường do quyền truy cập Web App chưa để là "Bất kỳ ai (Anyone)". Hãy kiểm tra lại mục Quản lý triển khai (Manage deployments).'
+    );
+  }
 
-  for (let i = 0; i < events.length; i += 1) {
-    const item = events[i];
-    onProgress({
-      phase: 'uploading',
-      current: i + 1,
-      total: events.length,
-      message: `Đang tạo (${i + 1}/${events.length}): ${item.label}`,
-    });
-
-    try {
-      await insertEventWithRetry(accessToken, calendarId, item.body);
-      createdCount += 1;
-    } catch (err) {
-      failedItems.push({ label: item.label, error: err.message });
-    }
-    await sleep(110);
+  if (!data?.ok) {
+    throw new Error(data?.error || 'Apps Script báo lỗi khi đồng bộ lịch.');
   }
 
   return {
-    calendarId,
-    calendarSummary,
-    deletedCount,
-    createdCount,
-    totalAttempted: events.length,
-    failedItems,
+    calendarSummary: data.result?.calendarName || settings.calendarName,
+    calendarId: data.result?.calendarId || '',
+    deletedCount: Number(data.result?.deletedCount) || 0,
+    createdCount: Number(data.result?.createdCount) || 0,
+    totalAttempted: payload.events.length,
     calendarUrl: 'https://calendar.google.com/calendar/r',
   };
-}
-
-async function insertEventWithRetry(accessToken, calendarId, body, retries = 2) {
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    try {
-      return await gcalFetch(`/calendars/${encodeURIComponent(calendarId)}/events`, accessToken, {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      if ((err.status === 429 || err.status === 503) && attempt < retries) {
-        await sleep(500 * (attempt + 1));
-        continue;
-      }
-      throw err;
-    }
-  }
-  return null;
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 /**
@@ -436,20 +601,51 @@ function icsEscape(str) {
     .replace(/;/g, '\\;');
 }
 
-function toIcsLocalStamp(isoDateTime) {
-  // "2027-01-11T07:00:00" -> "20270111T070000"
-  return isoDateTime.replace(/[-:]/g, '');
+/**
+ * Fold a single iCalendar content line at <= 75 UTF-8 octets per RFC 5545 Section 3.1,
+ * never splitting in the middle of a multi-byte Vietnamese UTF-8 character.
+ */
+export function foldIcsLine(line) {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) {
+    return line;
+  }
+
+  const chunks = [];
+  let current = '';
+  let currentBytes = 0;
+  let maxBytes = 75; // First line 75 octets; continuation lines have 1 leading space -> 74 payload octets
+
+  for (const ch of line) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+      maxBytes = 74;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks.join('\r\n ');
 }
 
 /**
- * Generate RFC 5545 .ics calendar file as an instant backup export (zero OAuth required).
+ * Generate strict RFC 5545 .ics calendar file (75-octet UTF-8 line folding + collision-free UIDs)
+ * for instant error-free import into Google Calendar, Apple Calendar, or Outlook.
  */
 export function generateICS(plan, settings = DEFAULT_SETTINGS) {
   const tz = settings.timezone || 'Asia/Ho_Chi_Minh';
   const events = buildGoogleCalendarEvents(plan, settings);
-  const nowUtc = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const now = new Date();
+  const nowUtc = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const batchStamp = now.getTime().toString(36);
 
-  const lines = [
+  const rawLines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//UniCal Sync//Vietnamese University Schedule//VI',
@@ -470,30 +666,32 @@ export function generateICS(plan, settings = DEFAULT_SETTINGS) {
 
   events.forEach((ev, idx) => {
     const b = ev.body;
-    const uid = `unical-${b.extendedProperties?.private?.unicalSyncKey || idx}@unical.local`;
-    lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${uid}`);
-    lines.push(`DTSTAMP:${nowUtc}`);
-    lines.push(`DTSTART;TZID=${tz}:${toIcsLocalStamp(b.start.dateTime)}`);
-    lines.push(`DTEND;TZID=${tz}:${toIcsLocalStamp(b.end.dateTime)}`);
+    const syncKey = b.extendedProperties?.private?.unicalSyncKey || idx;
+    const uid = `unical-${batchStamp}-${syncKey}@unical.sync`;
+    rawLines.push('BEGIN:VEVENT');
+    rawLines.push(`UID:${uid}`);
+    rawLines.push(`DTSTAMP:${nowUtc}`);
+    rawLines.push(`DTSTART;TZID=${tz}:${toIcsLocalStamp(b.start.dateTime)}`);
+    rawLines.push(`DTEND;TZID=${tz}:${toIcsLocalStamp(b.end.dateTime)}`);
     if (b.recurrence?.[0]) {
-      lines.push(b.recurrence[0]);
+      rawLines.push(b.recurrence[0]);
     }
-    lines.push(`SUMMARY:${icsEscape(b.summary)}`);
-    if (b.location) lines.push(`LOCATION:${icsEscape(b.location)}`);
-    if (b.description) lines.push(`DESCRIPTION:${icsEscape(b.description)}`);
+    rawLines.push(`SUMMARY:${icsEscape(b.summary)}`);
+    if (b.location) rawLines.push(`LOCATION:${icsEscape(b.location)}`);
+    if (b.description) rawLines.push(`DESCRIPTION:${icsEscape(b.description)}`);
 
     const overrides = b.reminders?.overrides || [];
     overrides.forEach((rem) => {
-      lines.push('BEGIN:VALARM');
-      lines.push('ACTION:DISPLAY');
-      lines.push(`TRIGGER:-PT${rem.minutes}M`);
-      lines.push(`DESCRIPTION:${icsEscape(b.summary)}`);
-      lines.push('END:VALARM');
+      rawLines.push('BEGIN:VALARM');
+      rawLines.push('ACTION:DISPLAY');
+      rawLines.push(`TRIGGER:-PT${rem.minutes}M`);
+      rawLines.push(`DESCRIPTION:${icsEscape(b.summary)}`);
+      rawLines.push('END:VALARM');
     });
-    lines.push('END:VEVENT');
+    rawLines.push('END:VEVENT');
   });
 
-  lines.push('END:VCALENDAR');
-  return `${lines.join('\r\n')}\r\n`;
+  rawLines.push('END:VCALENDAR');
+  const foldedLines = rawLines.map(foldIcsLine);
+  return `${foldedLines.join('\r\n')}\r\n`;
 }

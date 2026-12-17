@@ -3,24 +3,25 @@ import {
   CalendarCheck,
   Download,
   ExternalLink,
-  KeyRound,
   Bell,
   Copy,
   Check,
   ChevronDown,
   ChevronUp,
   Code2,
-  RefreshCw,
   CheckCircle2,
   AlertCircle,
+  Terminal,
+  Zap,
+  FileSpreadsheet,
+  CalendarPlus,
 } from 'lucide-react';
 import { getGCalColor } from '../core/presets.js';
 import {
   buildGoogleCalendarEvents,
+  generateGoogleAppsScript,
   generateICS,
-  listUserCalendars,
-  requestGoogleAccessToken,
-  syncPlanToGoogleCalendar,
+  pushViaAppsScriptWebhook,
 } from '../core/googleCalendar.js';
 
 const CLASS_REMINDER_PRESETS = [
@@ -40,39 +41,51 @@ const EXAM_REMINDER_PRESETS = [
   { minutes: 4320, label: '3 ngày' },
 ];
 
-const CLIENT_ID_STORAGE_KEY = 'unical_google_client_id';
+const WEBHOOK_URL_STORAGE_KEY = 'unical_gas_webhook_url';
+const WEBHOOK_SECRET_STORAGE_KEY = 'unical_gas_webhook_secret';
+
+function getOrCreateWebhookSecret() {
+  try {
+    const existing = localStorage.getItem(WEBHOOK_SECRET_STORAGE_KEY);
+    if (existing) return existing;
+    const generated = `unical_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+    localStorage.setItem(WEBHOOK_SECRET_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
 
 export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
-  const [clientId, setClientId] = useState(() => {
+  const [syncMethod, setSyncMethod] = useState('gas'); // 'gas' | 'ics'
+  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [showScriptCode, setShowScriptCode] = useState(false);
+  const [showWebhookBox, setShowWebhookBox] = useState(false);
+  const [showJsonPreview, setShowJsonPreview] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  const [webhookUrl, setWebhookUrl] = useState(() => {
     try {
-      return localStorage.getItem(CLIENT_ID_STORAGE_KEY) || '';
+      return localStorage.getItem(WEBHOOK_URL_STORAGE_KEY) || '';
     } catch {
       return '';
     }
   });
-  const [showGuide, setShowGuide] = useState(false);
-  const [showJsonPreview, setShowJsonPreview] = useState(false);
-  const [copiedOrigin, setCopiedOrigin] = useState(false);
-  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [webhookSecret] = useState(() => getOrCreateWebhookSecret());
 
-  const [auth, setAuth] = useState(null); // { accessToken, calendars, selectedCalendarId }
-  const [authLoading, setAuthLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [progress, setProgress] = useState(null);
-  const [syncResult, setSyncResult] = useState(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [pushing, setPushing] = useState(false);
+  const [statusBanner, setStatusBanner] = useState(null); // { type: 'ok'|'err'|'info', text, calendarUrl? }
 
   const plannedEvents = useMemo(() => buildGoogleCalendarEvents(plan, settings), [plan, settings]);
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
 
-  const handleSaveClientId = (val) => {
-    setClientId(val);
-    try {
-      localStorage.setItem(CLIENT_ID_STORAGE_KEY, val.trim());
-    } catch {
-      // Ignore storage errors
-    }
-  };
+  const appsScriptCode = useMemo(
+    () =>
+      generateGoogleAppsScript(plan, settings, {
+        replaceExisting,
+        webhookSecret,
+      }),
+    [plan, settings, replaceExisting, webhookSecret]
+  );
 
   const toggleReminder = (field, minutes) => {
     const current = settings[field] || [];
@@ -82,55 +95,83 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
     onChangeSettings({ ...settings, [field]: next });
   };
 
-  const handleConnectGoogle = async () => {
-    setErrorMsg('');
-    setSyncResult(null);
-    setAuthLoading(true);
+  const handleSaveWebhookUrl = (val) => {
+    setWebhookUrl(val);
     try {
-      const tokenInfo = await requestGoogleAccessToken(clientId);
-      const calendars = await listUserCalendars(tokenInfo.accessToken);
-      const primaryCal = calendars.find((c) => c.primary);
-      setAuth({
-        accessToken: tokenInfo.accessToken,
-        calendars,
-        primaryEmail: primaryCal?.id || 'Tài khoản Google',
-        selectedCalendarId: settings.syncTarget === 'primary' ? 'primary' : '',
-      });
-    } catch (err) {
-      setErrorMsg(err.message);
-    } finally {
-      setAuthLoading(false);
+      localStorage.setItem(WEBHOOK_URL_STORAGE_KEY, val.trim());
+    } catch {
+      // Ignore storage errors
     }
   };
 
-  const handleSyncNow = async () => {
-    if (!auth?.accessToken) return;
-    setErrorMsg('');
-    setSyncResult(null);
-    setSyncing(true);
-    setProgress({ phase: 'starting', current: 0, total: plannedEvents.length, message: 'Đang khởi tạo đồng bộ…' });
-
+  const copyScriptToClipboard = async ({ openPortal = false } = {}) => {
+    setStatusBanner(null);
+    let copied = false;
     try {
-      const targetCalendarId =
-        settings.syncTarget === 'primary'
-          ? 'primary'
-          : settings.syncTarget === 'existing'
-          ? auth.selectedCalendarId
-          : '';
+      await navigator.clipboard.writeText(appsScriptCode);
+      copied = true;
+      setCopiedScript(true);
+      setTimeout(() => setCopiedScript(false), 2800);
+    } catch {
+      setShowScriptCode(true);
+    }
 
-      const res = await syncPlanToGoogleCalendar({
-        accessToken: auth.accessToken,
+    if (openPortal) {
+      window.open('https://script.google.com/home/start', '_blank', 'noopener,noreferrer');
+    }
+
+    if (copied) {
+      setStatusBanner({
+        type: 'ok',
+        text: openPortal
+          ? `Đã copy mã Apps Script (${plannedEvents.length} chuỗi sự kiện) và mở script.google.com! Hãy bấm "+ Dự án mới", dán mã (Ctrl+A → Ctrl+V), lưu (Ctrl+S) và bấm ▶ Chạy (Run).`
+          : `Đã copy mã Apps Script (${plannedEvents.length} chuỗi sự kiện) vào Clipboard!`,
+      });
+    } else {
+      setStatusBanner({
+        type: 'info',
+        text: 'Trình duyệt không cho copy tự động — mình đã mở khung mã Script bên dưới, bạn chỉ cần bôi đen và nhấn Ctrl+C.',
+      });
+    }
+  };
+
+  const handleDownloadScriptFile = () => {
+    const blob = new Blob([appsScriptCode], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'UniCalSync.gs';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePushWebhook = async () => {
+    setStatusBanner(null);
+    setPushing(true);
+    try {
+      const res = await pushViaAppsScriptWebhook({
+        webhookUrl,
+        webhookSecret,
         plan,
         settings,
-        targetCalendarId,
         replaceExisting,
-        onProgress: (p) => setProgress(p),
       });
-      setSyncResult(res);
+      setStatusBanner({
+        type: 'ok',
+        text: `Đồng bộ 1 chạm thành công ${res.createdCount}/${res.totalAttempted} chuỗi sự kiện vào lịch “${res.calendarSummary}”${
+          res.deletedCount > 0 ? ` (đã dọn ${res.deletedCount} sự kiện cũ của kỳ này)` : ''
+        }!`,
+        calendarUrl: res.calendarUrl,
+      });
     } catch (err) {
-      setErrorMsg(err.message);
+      setStatusBanner({
+        type: 'err',
+        text: err.message,
+      });
     } finally {
-      setSyncing(false);
+      setPushing(false);
     }
   };
 
@@ -141,34 +182,383 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
     const a = document.createElement('a');
     a.href = url;
     const slug = (settings.semesterName || 'lich-hoc')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-');
-    a.download = `unical-${slug}.ics`;
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    a.download = `unical-${slug || 'lich-hoc'}.ics`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  };
-
-  const copyOrigin = async () => {
-    try {
-      await navigator.clipboard.writeText(currentOrigin);
-      setCopiedOrigin(true);
-      setTimeout(() => setCopiedOrigin(false), 2000);
-    } catch {
-      // Ignore
-    }
+    setStatusBanner({
+      type: 'ok',
+      text: `Đã tải file .ics chuẩn RFC 5545 (${plannedEvents.length} chuỗi sự kiện). Bấm nút "2. Mở trang Nhập lịch Google Calendar" bên dưới để tải tệp lên ngay!`,
+    });
   };
 
   return (
     <div className="sync-grid">
-      {/* Left Column: Sync Config + Direct OAuth Push */}
+      {/* Left Column: Zero-Client-ID Sync Methods (above the fold) + Calendar Config */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+        {/* Zero-Client-ID Sync Panel */}
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Đồng bộ lên Google Calendar (Không cần Google Cloud / Client ID)</h2>
+              <p className="panel-desc">
+                Hoạt động mượt với cả Gmail cá nhân lẫn email trường (<span className="mono">@student.hcmus.edu.vn</span>…),
+                không lo lỗi <span className="mono">origin_mismatch</span> hay <span className="mono">access_denied</span>
+              </p>
+            </div>
+            <CalendarCheck size={19} color="#52525b" />
+          </div>
+
+          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+            {/* Method Switcher Cards */}
+            <div className="two-col" style={{ gap: '10px' }}>
+              <button
+                type="button"
+                id="sync-method-gas"
+                className={`preset-card ${syncMethod === 'gas' ? 'active' : ''}`}
+                onClick={() => {
+                  setSyncMethod('gas');
+                  setStatusBanner(null);
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span className="preset-card-title">Cách 1 · Google Apps Script</span>
+                  <span className="pill pill-auto">Đủ 11 màu</span>
+                </div>
+                <div className="preset-card-sub">
+                  Tự tạo lịch học kỳ riêng, giữ đủ 11 màu từng môn, nhắc nhở &amp; chống trùng sự kiện (30 giây)
+                </div>
+              </button>
+
+              <button
+                type="button"
+                id="sync-method-ics"
+                className={`preset-card ${syncMethod === 'ics' ? 'active' : ''}`}
+                onClick={() => {
+                  setSyncMethod('ics');
+                  setStatusBanner(null);
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span className="preset-card-title">Cách 2 · File .ics chuẩn hóa</span>
+                  <span className="pill">15 giây</span>
+                </div>
+                <div className="preset-card-sub">
+                  Tải tệp .ics chuẩn RFC 5545 để nhập vào Google Calendar, Apple Calendar (iPhone/Mac) hoặc Outlook
+                </div>
+              </button>
+            </div>
+
+            {statusBanner && (
+              <div
+                className={`alert ${
+                  statusBanner.type === 'ok'
+                    ? 'alert-success'
+                    : statusBanner.type === 'err'
+                    ? 'alert-danger'
+                    : 'alert-info'
+                }`}
+                style={{ flexDirection: 'column', gap: '8px' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                  {statusBanner.type === 'ok' ? (
+                    <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  ) : (
+                    <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  )}
+                  <div>{statusBanner.text}</div>
+                </div>
+                {statusBanner.calendarUrl && (
+                  <a
+                    href={statusBanner.calendarUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-primary btn-sm"
+                    style={{ alignSelf: 'flex-start', textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={14} />
+                    Mở Google Calendar kiểm tra ngay
+                  </a>
+                )}
+              </div>
+            )}
+
+            {/* METHOD 1: GOOGLE APPS SCRIPT */}
+            {syncMethod === 'gas' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div
+                  style={{
+                    padding: '14px 16px',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-md)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                    <Terminal size={16} />
+                    Chạy ngay trong 30 giây (đã nhúng sẵn {plannedEvents.length} chuỗi sự kiện của bạn)
+                  </div>
+
+                  <ol className="steps-list">
+                    <li>
+                      Bấm nút <strong>Copy mã Script &amp; Mở script.google.com</strong> bên dưới → chọn{' '}
+                      <strong>+ Dự án mới (New project)</strong>.
+                    </li>
+                    <li>
+                      Trong khung soạn mã, nhấn <span className="mono">Ctrl + A</span> xóa mã mặc định, nhấn{' '}
+                      <span className="mono">Ctrl + V</span> dán mã vừa copy, nhấn <span className="mono">Ctrl + S</span>{' '}
+                      để lưu rồi bấm nút <strong>▶ Chạy (Run)</strong>.
+                    </li>
+                    <li>
+                      Lần đầu Google hỏi quyền trên chính tài khoản của bạn: bấm <strong>Xem lại quyền</strong> → chọn
+                      Gmail → <em>(nếu hiện cảnh báo ứng dụng cá nhân: bấm <strong>Nâng cao / Advanced</strong> →{' '}
+                      <strong>Đi tới Dự án…</strong>)</em> → <strong>Cho phép (Allow)</strong>. Xong!
+                    </li>
+                  </ol>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '9px' }}>
+                    <button
+                      type="button"
+                      id="btn-copy-open-gas"
+                      className="btn btn-accent"
+                      disabled={plannedEvents.length === 0}
+                      onClick={() => copyScriptToClipboard({ openPortal: true })}
+                    >
+                      <ExternalLink size={15} />
+                      Copy mã Script &amp; Mở script.google.com
+                    </button>
+
+                    <button
+                      type="button"
+                      id="btn-copy-gas"
+                      className="btn btn-secondary"
+                      disabled={plannedEvents.length === 0}
+                      onClick={() => copyScriptToClipboard({ openPortal: false })}
+                    >
+                      {copiedScript ? <Check size={15} /> : <Copy size={15} />}
+                      {copiedScript ? 'Đã copy mã!' : 'Chỉ Copy mã'}
+                    </button>
+
+                    <button
+                      type="button"
+                      id="btn-toggle-gas-code"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setShowScriptCode((v) => !v)}
+                    >
+                      <Code2 size={14} />
+                      {showScriptCode ? 'Ẩn mã Script' : 'Xem mã Script'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={plannedEvents.length === 0}
+                      onClick={handleDownloadScriptFile}
+                    >
+                      <Download size={14} />
+                      Tải .gs
+                    </button>
+                  </div>
+
+                  {showScriptCode && (
+                    <pre
+                      className="mono"
+                      style={{
+                        margin: 0,
+                        padding: '11px',
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 'var(--radius-sm)',
+                        fontSize: '11.5px',
+                        maxHeight: '260px',
+                        overflow: 'auto',
+                      }}
+                    >
+                      {appsScriptCode}
+                    </pre>
+                  )}
+                </div>
+
+                {/* Optional 1-click Webhook Bridge */}
+                <div
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius-md)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <button
+                    type="button"
+                    id="btn-toggle-webhook"
+                    onClick={() => setShowWebhookBox((v) => !v)}
+                    style={{
+                      width: '100%',
+                      padding: '11px 14px',
+                      background: 'var(--bg-surface)',
+                      border: 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13px' }}>
+                      <Zap size={15} color="#0f62fe" />
+                      Tùy chọn: Gắn link Web App (/exec) để đẩy 1 chạm cho các lần sau
+                    </span>
+                    {showWebhookBox || webhookUrl ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+
+                  {(showWebhookBox || Boolean(webhookUrl)) && (
+                    <div
+                      style={{
+                        padding: '13px 14px',
+                        borderTop: '1px solid var(--border)',
+                        background: '#faf9f6',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                      }}
+                    >
+                      <p className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
+                        Trong dự án Apps Script vừa dán ở trên, nếu bạn bấm{' '}
+                        <strong>Triển khai (Deploy) → Tùy chọn triển khai mới → Ứng dụng web (Web app)</strong>, chọn{' '}
+                        <em>Thực thi dưới dạng: Tôi (Me)</em> và <em>Ai có quyền truy cập: Bất kỳ ai (Anyone)</em> rồi dán
+                        link <span className="mono">.../exec</span> vào đây, các lần sửa lịch hoặc học kỳ sau bạn chỉ cần
+                        bấm 1 nút bên dưới là xong!
+                      </p>
+                      <div className="field">
+                        <label htmlFor="gas-webhook-url">Apps Script Web App URL (kết thúc bằng /exec)</label>
+                        <input
+                          id="gas-webhook-url"
+                          className="input mono"
+                          value={webhookUrl}
+                          onChange={(e) => handleSaveWebhookUrl(e.target.value)}
+                          placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                        />
+                      </div>
+                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          id="btn-push-webhook"
+                          className="btn btn-primary"
+                          disabled={pushing || !webhookUrl.trim() || plannedEvents.length === 0}
+                          onClick={handlePushWebhook}
+                        >
+                          <Zap size={15} />
+                          {pushing
+                            ? 'Đang đồng bộ lên Google Calendar…'
+                            : `Đẩy 1 chạm ${plannedEvents.length} chuỗi sự kiện`}
+                        </button>
+                        <a
+                          href="https://calendar.google.com/calendar/r"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-secondary btn-sm"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <ExternalLink size={13} />
+                          Mở Google Calendar
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* METHOD 2: STRICT RFC 5545 .ICS FILE IMPORT */}
+            {syncMethod === 'ics' && (
+              <div
+                style={{
+                  padding: '14px 16px',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-md)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                  <FileSpreadsheet size={16} />
+                  Nhập qua tệp .ics chuẩn RFC 5545 (đã sửa lỗi gập dòng 75-byte tiếng Việt &amp; UID)
+                </div>
+
+                <ol className="steps-list">
+                  <li>
+                    Bấm <strong>1. Tải file .ics chuẩn</strong> bên dưới để lưu tệp lịch về máy.
+                  </li>
+                  <li>
+                    <em>(Khuyên dùng)</em> Nếu muốn tách lịch học thành 1 lịch riêng dễ bật/tắt, bấm{' '}
+                    <a
+                      href="https://calendar.google.com/calendar/u/0/r/settings/createcalendar"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Tạo lịch phụ mới trên Google Calendar
+                    </a>{' '}
+                    trước.
+                  </li>
+                  <li>
+                    Bấm <strong>2. Mở trang Nhập lịch Google Calendar</strong> → chọn tệp <span className="mono">.ics</span>{' '}
+                    vừa tải → chọn lịch đích → bấm <strong>Nhập (Import)</strong>!
+                  </li>
+                </ol>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                  <button
+                    type="button"
+                    id="btn-download-ics"
+                    className="btn btn-accent"
+                    onClick={handleDownloadICS}
+                    disabled={plannedEvents.length === 0}
+                  >
+                    <Download size={15} />
+                    1. Tải file .ics chuẩn ({plannedEvents.length} chuỗi sự kiện)
+                  </button>
+
+                  <a
+                    id="btn-open-gcal-import"
+                    href="https://calendar.google.com/calendar/u/0/r/settings/export"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={15} />
+                    2. Mở trang Nhập lịch Google Calendar
+                  </a>
+                </div>
+
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Lưu ý: Tính năng Nhập file .ics của Google Calendar sẽ dùng chung 1 màu của lịch đích. Nếu bạn muốn
+                  <strong> mỗi môn học hiển thị 1 màu riêng biệt</strong> như bảng bên phải, hãy chọn{' '}
+                  <strong>Cách 1 · Google Apps Script</strong>.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
         <div className="panel">
           <div className="panel-header">
             <div>
               <h2 className="panel-title">Cấu hình lịch đích &amp; Thông báo nhắc</h2>
-              <p className="panel-desc">Tự phân màu từng môn học, đánh dấu đỏ lịch thi và gắn thông báo nhắc trước giờ</p>
+              <p className="panel-desc">
+                Tự phân màu từng môn học, đánh dấu đỏ lịch thi và gắn thông báo nhắc trước giờ
+              </p>
             </div>
             <Bell size={18} color="#52525b" />
           </div>
@@ -179,15 +569,14 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                 <select
                   id="sync-target"
                   className="select"
-                  value={settings.syncTarget}
+                  value={settings.syncTarget === 'primary' ? 'primary' : 'dedicated'}
                   onChange={(e) => onChangeSettings({ ...settings, syncTarget: e.target.value })}
                 >
                   <option value="dedicated">Tạo lịch riêng cho học kỳ (Khuyên dùng)</option>
                   <option value="primary">Lịch chính (Primary Calendar)</option>
-                  {auth?.calendars?.length > 0 && <option value="existing">Chọn lịch có sẵn trong tài khoản</option>}
                 </select>
               </div>
-              {settings.syncTarget === 'dedicated' && (
+              {settings.syncTarget !== 'primary' && (
                 <div className="field">
                   <label htmlFor="sync-cal-name">Tên lịch Google Calendar</label>
                   <input
@@ -196,23 +585,6 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                     value={settings.calendarName}
                     onChange={(e) => onChangeSettings({ ...settings, calendarName: e.target.value })}
                   />
-                </div>
-              )}
-              {settings.syncTarget === 'existing' && auth?.calendars && (
-                <div className="field">
-                  <label htmlFor="sync-existing-cal">Chọn lịch có sẵn</label>
-                  <select
-                    id="sync-existing-cal"
-                    className="select"
-                    value={auth.selectedCalendarId}
-                    onChange={(e) => setAuth({ ...auth, selectedCalendarId: e.target.value })}
-                  >
-                    {auth.calendars.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.summary} {c.primary ? '(Chính)' : ''}
-                      </option>
-                    ))}
-                  </select>
                 </div>
               )}
             </div>
@@ -250,7 +622,15 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={settings.includeCourseCodeInTitle}
@@ -258,216 +638,53 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                     onChangeSettings({ ...settings, includeCourseCodeInTitle: e.target.checked })
                   }
                 />
-                <span>Hiển thị mã học phần ở đầu tiêu đề (VD: <span className="mono">[IT003]</span> Cấu trúc dữ liệu…)</span>
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={replaceExisting}
-                  onChange={(e) => setReplaceExisting(e.target.checked)}
-                />
-                <span>Tự động xóa sự kiện UniCal cũ của học kỳ này trước khi đẩy mới (tránh tạo trùng lịch)</span>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        {/* Direct Google OAuth Panel */}
-        <div className="panel">
-          <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Đẩy trực tiếp vào Google Calendar (OAuth 2.0)</h2>
-              <p className="panel-desc">Kết nối trực tiếp từ trình duyệt tới Google Calendar API v3 — dữ liệu không qua máy chủ trung gian</p>
-            </div>
-            <KeyRound size={18} color="#52525b" />
-          </div>
-          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div className="field">
-              <label htmlFor="gcal-client-id">Google OAuth 2.0 Client ID (Web application)</label>
-              <input
-                id="gcal-client-id"
-                className="input mono"
-                value={clientId}
-                onChange={(e) => handleSaveClientId(e.target.value)}
-                placeholder="123456789012-xxxxxxxxxxxx.apps.googleusercontent.com"
-              />
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ paddingLeft: 0 }}
-                  onClick={() => setShowGuide((v) => !v)}
-                >
-                  {showGuide ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  Hướng dẫn tạo Google Client ID miễn phí (3 phút)
-                </button>
-                <span className="field-hint">
-                  Origin hiện tại: <span className="mono">{currentOrigin}</span>{' '}
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '2px 6px' }}
-                    onClick={copyOrigin}
-                  >
-                    {copiedOrigin ? <Check size={12} /> : <Copy size={12} />}
-                  </button>
+                <span>
+                  Hiển thị mã học phần ở đầu tiêu đề (VD: <span className="mono">[CSC10003]</span> Phương pháp lập trình…)
                 </span>
-              </div>
-            </div>
-
-            {showGuide && (
-              <div className="alert alert-info" style={{ flexDirection: 'column', gap: '8px' }}>
-                <strong>Các bước tạo Google OAuth Client ID (chỉ cần làm 1 lần):</strong>
-                <ol className="steps-list" style={{ color: '#0b3c9d' }}>
-                  <li>
-                    Truy cập <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noreferrer">Google Cloud Console</a>, tạo 1 Project mới và bấm <strong>Enable Google Calendar API</strong>.
-                  </li>
-                  <li>
-                    Vào <strong>OAuth consent screen</strong> → chọn <strong>External</strong> → điền tên app → ở mục <strong>Test users</strong> thêm chính email Gmail của bạn.
-                  </li>
-                  <li>
-                    Vào <strong>Credentials → Create Credentials → OAuth client ID → Web application</strong>.
-                  </li>
-                  <li>
-                    Ở mục <strong>Authorized JavaScript origins</strong>, thêm chính xác <span className="mono">{currentOrigin}</span> rồi bấm Create và dán Client ID vào ô trên!
-                  </li>
-                </ol>
-              </div>
-            )}
-
-            {errorMsg && (
-              <div className="alert alert-danger">
-                <AlertCircle size={18} />
-                <div>{errorMsg}</div>
-              </div>
-            )}
-
-            {auth && (
-              <div className="alert alert-success">
-                <CheckCircle2 size={18} />
-                <div>
-                  Đã kết nối Google Calendar: <strong className="mono">{auth.primaryEmail}</strong> ({auth.calendars.length} lịch khả dụng)
-                </div>
-              </div>
-            )}
-
-            {syncing && progress && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px' }}>
-                  <span>{progress.message}</span>
-                  <span className="mono">
-                    {progress.current}/{progress.total}
-                  </span>
-                </div>
-                <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{
-                      width: `${progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 15}%`,
-                    }}
+              </label>
+              {syncMethod === 'gas' && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={replaceExisting}
+                    onChange={(e) => setReplaceExisting(e.target.checked)}
                   />
-                </div>
-              </div>
-            )}
-
-            {syncResult && (
-              <div className="alert alert-success" style={{ flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckCircle2 size={18} />
-                  <strong>
-                    Đồng bộ thành công {syncResult.createdCount}/{syncResult.totalAttempted} chuỗi sự kiện vào “{syncResult.calendarSummary}”!
-                  </strong>
-                </div>
-                {syncResult.deletedCount > 0 && (
-                  <div style={{ fontSize: '12.5px' }}>Đã tự động dọn {syncResult.deletedCount} sự kiện cũ của học kỳ này để không bị trùng.</div>
-                )}
-                {syncResult.failedItems.length > 0 && (
-                  <div style={{ fontSize: '12.5px', color: '#991b1b' }}>
-                    {syncResult.failedItems.length} sự kiện gặp lỗi: {syncResult.failedItems.map((f) => f.label).join(', ')}
-                  </div>
-                )}
-                <a
-                  href={syncResult.calendarUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-primary btn-sm"
-                  style={{ alignSelf: 'flex-start', textDecoration: 'none' }}
-                >
-                  <ExternalLink size={14} />
-                  Mở Google Calendar ngay
-                </a>
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-              {!auth ? (
-                <button
-                  type="button"
-                  id="btn-connect-google"
-                  className="btn btn-accent"
-                  onClick={handleConnectGoogle}
-                  disabled={authLoading || !clientId.trim()}
-                >
-                  <CalendarCheck size={16} />
-                  {authLoading ? 'Đang mở đăng nhập Google…' : 'Đăng nhập Google Calendar'}
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    id="btn-push-gcal"
-                    className="btn btn-accent"
-                    onClick={handleSyncNow}
-                    disabled={syncing || plannedEvents.length === 0}
-                  >
-                    <CalendarCheck size={16} />
-                    {syncing
-                      ? 'Đang đẩy sự kiện…'
-                      : `Đẩy ${plannedEvents.length} chuỗi sự kiện lên Google Calendar`}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleConnectGoogle}
-                    disabled={syncing}
-                  >
-                    <RefreshCw size={13} />
-                    Đổi tài khoản
-                  </button>
-                </>
+                  <span>
+                    Tự động dọn sự kiện UniCal cũ của học kỳ này trước khi tạo mới (chống trùng lịch khi đồng bộ lại)
+                  </span>
+                </label>
               )}
-
-              <button
-                type="button"
-                id="btn-download-ics"
-                className="btn btn-secondary"
-                onClick={handleDownloadICS}
-                disabled={plannedEvents.length === 0}
-              >
-                <Download size={15} />
-                Tải file .ics dự phòng
-              </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Right Column: Event Payload Preview */}
+      {/* Right Column: Event Payload Preview + Quick 1-by-1 Template Add */}
       <div className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Xem trước sự kiện sẽ tạo ({plannedEvents.length})</h2>
             <p className="panel-desc">
-              Mỗi đoạn tuần liên tục tạo 1 chuỗi lặp (RRULE) gọn gàng; mỗi môn 1 màu chuẩn Google Calendar
+              Mỗi đoạn tuần liên tục tạo 1 chuỗi lặp (RRULE); có thể bấm <strong>+ Thêm lẻ</strong> để mở nhanh từng môn
+              trên Google Calendar
             </p>
           </div>
           <button
             type="button"
+            id="btn-toggle-json-preview"
             className="btn btn-ghost btn-sm"
             onClick={() => setShowJsonPreview((v) => !v)}
           >
             <Code2 size={14} />
-            {showJsonPreview ? 'Xem danh sách' : 'Xem JSON API'}
+            {showJsonPreview ? 'Xem danh sách' : 'Xem JSON'}
           </button>
         </div>
 
@@ -487,7 +704,7 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                 borderRadius: 'var(--radius-md)',
                 fontSize: '11.5px',
                 overflowX: 'auto',
-                maxHeight: '540px',
+                maxHeight: '560px',
               }}
             >
               {JSON.stringify(
@@ -497,15 +714,13 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
               )}
             </pre>
           ) : (
-            <div style={{ maxHeight: '600px', overflowY: 'auto' }}>
+            <div style={{ maxHeight: '620px', overflowY: 'auto' }}>
               {plannedEvents.map((ev, idx) => {
                 const color = getGCalColor(ev.body.colorId);
                 const startDate = ev.body.start.dateTime.slice(0, 10);
                 const startTime = ev.body.start.dateTime.slice(11, 16);
                 const endTime = ev.body.end.dateTime.slice(11, 16);
-                const rrule = ev.body.recurrence?.[0] || '';
-                const countMatch = rrule.match(/COUNT=(\d+)/);
-                const count = countMatch ? Number(countMatch[1]) : 1;
+                const count = ev.repeatCount || 1;
 
                 return (
                   <div
@@ -530,8 +745,35 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                       title={`Google Calendar Color #${color.id} (${color.viName})`}
                     />
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 700, fontSize: '13.5px', lineHeight: 1.35 }}>
-                        {ev.body.summary}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: '13.5px', lineHeight: 1.35 }}>
+                          {ev.body.summary}
+                        </div>
+                        {ev.templateUrl && (
+                          <a
+                            href={ev.templateUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-secondary btn-sm"
+                            style={{
+                              padding: '3px 8px',
+                              fontSize: '11.5px',
+                              textDecoration: 'none',
+                              flexShrink: 0,
+                            }}
+                            title="Mở trang tạo nhanh sự kiện này trên Google Calendar (đã điền sẵn giờ & lặp tuần)"
+                          >
+                            <CalendarPlus size={12} />
+                            Thêm lẻ
+                          </a>
+                        )}
                       </div>
                       <div
                         className="mono"
@@ -542,13 +784,17 @@ export default function GoogleSyncTab({ plan, settings, onChangeSettings }) {
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
                         {ev.body.location && <span className="pill">{ev.body.location}</span>}
-                        <span className="pill">
-                          Màu: {color.viName}
-                        </span>
+                        <span className="pill">Màu: {color.viName}</span>
                         <span className="pill">
                           Nhắc:{' '}
                           {(ev.body.reminders?.overrides || [])
-                            .map((r) => (r.minutes >= 1440 ? `${r.minutes / 1440} ngày` : r.minutes >= 60 ? `${r.minutes / 60} giờ` : `${r.minutes}p`))
+                            .map((r) =>
+                              r.minutes >= 1440
+                                ? `${r.minutes / 1440} ngày`
+                                : r.minutes >= 60
+                                ? `${r.minutes / 60} giờ`
+                                : `${r.minutes}p`
+                            )
                             .join(', ') || 'Mặc định'}
                         </span>
                       </div>

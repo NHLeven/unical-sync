@@ -15,9 +15,9 @@ Công cụ dành cho sinh viên Việt Nam đọc lịch học & lịch thi tr�
   - 8 khung giờ đại học Việt Nam có sẵn (HCMUS CS2 Linh Trung, HCMUS CS1 Nguyễn Văn Cừ, 45 phút từ 07:00, 45 phút từ 07:30, 50 phút từ 07:00, Bách Khoa TP.HCM HCMUT, Bách Khoa Hà Nội HUST, hệ Ca/Slot FPT–UEH) + trình chỉnh sửa từng tiết.
   - Tự tính số tuần theo số tín chỉ (**15 tiết/TC lý thuyết**, **30 tiết/TC thực hành**) khi portal không có chuỗi tuần; tự tách các chuỗi nghỉ lễ kiểu Edusoft (`12345--8901234567`) thành từng đoạn lặp `RRULE` gọn gàng.
   - Cảnh báo trùng lịch học / trùng lịch thi tự động.
-- **Đẩy trực tiếp vào Google Calendar (OAuth 2.0 + Calendar API v3)**:
-  - Tạo lịch riêng theo học kỳ hoặc đẩy vào lịch chính.
-  - Tự gán 11 màu chuẩn Google Calendar theo môn, đánh dấu đỏ lịch thi, cài thông báo nhắc linh hoạt, chống tạo trùng sự kiện khi đồng bộ lại + xuất file `.ics` dự phòng.
+- **Đồng bộ Google Calendar KHÔNG cần Google Cloud / OAuth Client ID**:
+  - **Cách 1 — Google Apps Script (30 giây + tùy chọn Webhook 1 chạm)**: Copy mã `Code.gs` tự sinh dán vào `script.google.com` và bấm **▶ Run** (hoặc Deploy Web App `/exec` để các kỳ sau đẩy 1 chạm thẳng từ Web App) — tự tạo lịch riêng theo học kỳ, giữ đủ **11 màu chuẩn Google Calendar** cho từng môn, đánh dấu đỏ lịch thi, cài nhắc nhở popup và tự dọn sự kiện cũ không bị trùng; tương thích mượt với cả Gmail cá nhân lẫn email trường (`@student.hcmus.edu.vn`…).
+  - **Cách 2 — File `.ics` chuẩn RFC 5545 (15 giây)**: Tự gập dòng 75-byte UTF-8 và sinh `UID` độc nhất chống lỗi import trên Google Calendar, Apple Calendar (iPhone/Mac) & Outlook, kèm nút `+ Thêm lẻ` từng môn.
 
 ## Cấu trúc dự án
 

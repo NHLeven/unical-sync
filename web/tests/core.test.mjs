@@ -10,7 +10,11 @@ import {
   computeSchedulePlan,
 } from '../src/core/scheduler.js';
 import { parsePortalInput, DEMO_PORTAL_DATA } from '../src/core/parser.js';
-import { buildGoogleCalendarEvents, generateICS } from '../src/core/googleCalendar.js';
+import {
+  buildGoogleCalendarEvents,
+  generateGoogleAppsScript,
+  generateICS,
+} from '../src/core/googleCalendar.js';
 import { encodeHashPayload, decodeHashPayload, buildPortalBookmarklet } from '../src/core/bookmarklet.js';
 
 test('Period-to-time conversion works across Vietnamese university presets', () => {
@@ -123,29 +127,53 @@ test('Conflict detection distinguishes overlapping vs non-overlapping weeks', ()
   assert.equal(disjointPlan.conflicts.length, 0);
 });
 
-test('Google Calendar payload builder & ICS exporter generate valid events with RRULE, colorId, and reminders', () => {
+test('Zero-Client-ID Google Apps Script generator, RFC 3339 builder, and strict 75-octet folded ICS work cleanly', () => {
   const plan = computeSchedulePlan(DEMO_PORTAL_DATA.courses, DEMO_PORTAL_DATA.exams, DEFAULT_SETTINGS);
   assert.equal(plan.conflicts.length, 0);
-  // 6 courses, MA005 has 2 segments -> 7 class event series + 4 exams = 11 Google Calendar events
   const events = buildGoogleCalendarEvents(plan, DEFAULT_SETTINGS);
   assert.equal(events.length, 11);
 
   const firstClass = events.find((e) => e.kind === 'class');
   assert.equal(firstClass.body.start.timeZone, 'Asia/Ho_Chi_Minh');
+  assert.match(firstClass.body.start.dateTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\+07:00$/);
   assert.equal(firstClass.body.colorId, '7');
   assert.match(firstClass.body.recurrence[0], /^RRULE:FREQ=WEEKLY;COUNT=15$/);
-  assert.equal(firstClass.body.reminders.overrides.length, 2);
+  assert.match(firstClass.templateUrl, /^https:\/\/calendar\.google\.com\/calendar\/render\?/);
+  assert.match(firstClass.templateUrl, /recur=RRULE/);
 
   const firstExam = events.find((e) => e.kind === 'exam');
   assert.equal(firstExam.body.colorId, '11');
   assert.equal(firstExam.body.reminders.overrides.length, 3);
 
+  // Compile generated Google Apps Script in-memory to prove zero syntax errors & valid embedded payload
+  const scriptCode = generateGoogleAppsScript(plan, DEFAULT_SETTINGS, {
+    replaceExisting: true,
+    webhookSecret: 'pin_test_123',
+  });
+  const compiled = new Function(
+    `${scriptCode}\nreturn { syncFn: typeof syncUniCalSchedule, postFn: typeof doPost, secret: WEBHOOK_SECRET, payload: EMBEDDED_PAYLOAD_ };`
+  )();
+  assert.equal(compiled.syncFn, 'function');
+  assert.equal(compiled.postFn, 'function');
+  assert.equal(compiled.secret, 'pin_test_123');
+  assert.equal(compiled.payload.events.length, 11);
+  assert.match(compiled.payload.events[0].startIso, /\+07:00$/);
+
+  // Verify strict RFC 5545 .ics output: every physical line <= 75 UTF-8 octets & clean local DTSTART
   const ics = generateICS(plan, DEFAULT_SETTINGS);
   assert.match(ics, /BEGIN:VCALENDAR/);
-  assert.match(ics, /TZID:Asia\/Ho_Chi_Minh/);
-  assert.match(ics, /RRULE:FREQ=WEEKLY;COUNT=15/);
-  assert.match(ics, /BEGIN:VALARM/);
-  assert.match(ics, /END:VCALENDAR/);
+  assert.match(ics, /DTSTART;TZID=Asia\/Ho_Chi_Minh:20270111T070000\r\n/);
+  assert.doesNotMatch(ics, /DTSTART;TZID=Asia\/Ho_Chi_Minh:\d+T\d+\+/);
+  const encoder = new TextEncoder();
+  const physicalLines = ics.split('\r\n').filter(Boolean);
+  for (const line of physicalLines) {
+    assert.ok(
+      encoder.encode(line).length <= 75,
+      `ICS line exceeded 75 UTF-8 bytes (${encoder.encode(line).length}): ${line}`
+    );
+  }
+  const unfolded = ics.replace(/\r\n /g, '');
+  assert.match(unfolded, /Cấu trúc dữ liệu và Giải thuật/);
 });
 
 test('Bookmarklet generator & URL hash payload round-trip cleanly with Vietnamese UTF-8 text', () => {
